@@ -46,8 +46,10 @@ const ACCT_FILTERS = ["일반"];
 // [S18] 해외 보유 판정 — 시장(market) 기준. 통화(avgCcy)로 가르면 안 된다.
 //   해외 ETF 를 원화로 매수 기록하면 avgCcy 가 KRW 라 국내로 잡혔다(실측 버그).
 //   통화는 "어떻게 샀나", 시장은 "무엇을 샀나" — 다른 축이다.
-//   market 이 없는 옛 기록은 티커로 추론한다(inferMarket: 숫자=kr, 그 외=us).
-const isOverseasHolding = (h) => (h?.market === "us") || (h?.market !== "kr" && inferMarket(h?.ticker) === "us");
+//   [A접두어 2026-11-29] 저장된 market 만 믿으면 A133690 처럼 'us' 로 오분류된 레거시 레코드가
+//   국내 ETF 인데도 해외로 잡힌다(배분·환노출 계산 왜곡). 판별은 inferMarket 한 곳에 맡긴다 —
+//   6자리 숫자는 국내, A접두어는 제거하고 판단한다.
+const isOverseasHolding = (h) => inferMarket(h?.ticker, h?.market) === "us";
 
 // [2026-08-23] 다음 매수 계좌 추천 — etf_master의 tax_type(실측 3종: KR_DOMESTIC/
 // KR_LISTED_OVERSEAS/US_CAPGAIN) 으로 어느 계좌가 유리한지 순위+이유를 낸다.
