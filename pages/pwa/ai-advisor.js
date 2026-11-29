@@ -4,6 +4,8 @@
 //   지역/섹터(§4 Sprint 4)는 실제 ETF/주식 메타 연결 전까지 '데모 데이터' 배지 유지(§6).
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/router"; // [S56-2]
+import { assetsHref } from "../../lib/homeScreen"; // [S56-2] 첫 화면 설정
 import TopNav from "../../components/TopNav";
 import { computeSummary, toManwon, realRegion } from "../../lib/aiAssets";
 import { getTrader } from "../../lib/trader";
@@ -48,6 +50,7 @@ function buildAssets(ta, dash) {
 }
 
 export default function AIAdvisor() {
+  const router = useRouter(); // [S56-2] '통합 포트폴리오' 클릭 이동
   const [s, setS] = useState(null); // computeSummary 결과(단일 소스)
   const [err, setErr] = useState(false);
   const [realtyState, setRealtyState] = useState(null); // [S1.1] 단일소스 부동산 입력상태
@@ -454,7 +457,7 @@ export default function AIAdvisor() {
       <EtfMarketNews />
 
       <div className="cta-row">
-        <Link href="/pwa/assets" className="cta">💼 통합 포트폴리오</Link>
+        <Link href="/pwa/assets" className="cta" onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) return; e.preventDefault(); router.push(assetsHref()); }}>💼 통합 포트폴리오</Link>{/* [S56-2] 클릭 시점에 첫 화면 설정으로(assetsHref 는 클라에서만 정확 — href 는 서버 렌더용 그대로, 새 탭은 assets 가드가 처리) */}
         <Link href="/pwa/etf" className="cta">📊 ETF 상세</Link>
       </div>
 

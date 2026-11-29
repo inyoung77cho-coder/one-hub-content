@@ -11,6 +11,7 @@ import { markFunnel } from "../../lib/funnel"; // [S30-8] 가입 깔때기 이�
 import { setLifeStage, getLifeStage, STAGE_LABEL } from "../../lib/withdrawPlan"; // [S31-4] 생애 단계
 import PartnerCard from "../../components/PartnerCard"; // [S31-6] 증권 계좌 개설 제휴(계약 전 렌더 안 됨)
 import VideoLink from "../../components/VideoLink"; // [S34-6] 처음 쓰는 법 영상
+import { assetsHref } from "../../lib/homeScreen"; // [S56-2] 브랜드 버튼 = 첫 화면 설정
 import ConnectAccountGuide from "../../components/ConnectAccountGuide"; // [2026-09-27] 증권계좌 연결 가이드
 
 // 성향(goal) → 목표 배분(%) 매핑 — AI자산 목표% 소스
@@ -189,7 +190,7 @@ export default function Onboarding() {
         {/* progress header */}
         <div className="phead">
           <div className="phead-top">
-            <button className="brand brand-btn" onClick={() => router.push("/pwa/assets")} aria-label="종합자산">ONE<span className="bdot">·</span>HUB</button>
+            <button className="brand brand-btn" onClick={() => router.push(assetsHref())} aria-label="종합자산">ONE<span className="bdot">·</span>HUB</button>
             <div className="phead-r">
               <button className="ob-search" onClick={() => router.push("/pwa?tab=analyze")} aria-label="AI 종목 검색" title="AI 종목 검색">🔍</button>
               <button className="skip" onClick={finish}>나중에 하기</button>

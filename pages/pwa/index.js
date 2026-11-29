@@ -363,7 +363,7 @@ export default function PWADashboard({ latestReport }) {
     const { tab: tabParam, code, name } = router.query;
     // [N2] 종합자산 지도는 /pwa/assets 하나로 통합 — 구 dashboard로 오는 경로를 전부 리다이렉트.
     //   지도가 2개면 총자산이 같아도 '어느 화면이 정답인지' 알 수 없어 신뢰가 무너진다.
-    if (tabParam === 'dashboard') { router.replace('/pwa/assets'); return; }
+    if (tabParam === 'dashboard') { router.replace(assetsHref()); return; } // [S56-2] 첫 화면 설정을 따른다(assets 가드는 안전망)
     // [OS-2] 탭 없이 /pwa 진입(로고 클릭·PWA start_url)은 "오늘의 대결" 결과가 첫 화면.
     //   구버전엔 "오늘"이 기본 홈이었으나, 앱 첫 후킹을 주식 판단 게임에 맞추도록 사용자 지시로 교체.
     //   [2026-08-27] 중간 단계였던 /pwa/pick(관망/샀어요 체크인)은 실제 "오늘의 대결"과

@@ -4,9 +4,10 @@
 //   URL 북마크·과거 링크가 죽지 않도록 라우트 자체는 남겨둔다.
 import { useEffect } from "react";
 import { useRouter } from "next/router";
+import { assetsHref } from "../../lib/homeScreen"; // [S56-2] 첫 화면 설정을 따른다
 
 export default function Portfolio() {
   const router = useRouter();
-  useEffect(() => { router.replace("/pwa/assets"); }, [router]);
+  useEffect(() => { router.replace(assetsHref()); }, [router]);
   return null;
 }

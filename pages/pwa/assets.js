@@ -25,6 +25,7 @@ import AssetMapTitle from "../../components/AssetMapTitle";
 import KisHoldingsCard, { deriveUrgency } from "../../components/shared/KisHoldingsCard";
 import ManualHoldingsCard from "../../components/shared/ManualHoldingsCard";
 import FeedbackButton from "../../components/FeedbackButton";
+import { getHomeScreen } from "../../lib/homeScreen"; // [S56-1] 첫 화면 설정('간단히'면 /pwa/home)
 
 const uk = (v) => (v == null ? "-" : `${Number(v).toFixed(2)}억`);
 // 백엔드가 positions를 문자열로 주는 경우가 있어 방어적으로 파싱(today.js와 동일 로직)
@@ -55,7 +56,23 @@ const CLASSES = [
   ["cash", "💵 현금", "var(--color-warning)", null],
 ];
 
-export default function AssetsMapPage() {
+// [S56-1] 입구 가드 — 첫 화면 설정이 '간단히'(기본)면 /pwa/home 으로 replace 한다.
+//   ★?full=1 은 항상 통과한다: 홈의 "전체 자산 화면 보기", 새 화면 ↔ 종전 화면 숫자 비교, 되돌리기 경로.
+//   ★push 가 아니라 replace(뒤로가기 핑퐁 없음). 라우터 준비(isReady) 뒤에 판정한다(딥링크 쿼리가 비어 보이는 순간에 튕기지 않게).
+//   ★판정 전에는 아무것도 그리지 않는다(종전 화면이 한 번 번쩍이지 않게). /pwa/home 은 여기로 되돌려 보내지 않는다(루프 없음).
+export default function AssetsGate() {
+  const router = useRouter();
+  const [pass, setPass] = useState(false);
+  useEffect(() => {
+    if (!router.isReady) return;
+    if (router.query.full !== "1" && getHomeScreen() === "simple") { router.replace("/pwa/home"); return; }
+    setPass(true);
+  }, [router.isReady, router.query.full]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!pass) return null;
+  return <AssetsMapPage />;
+}
+
+function AssetsMapPage() {
   const router = useRouter();
   const [trader] = useTrader();
   const [assets, setAssets] = useState(null);

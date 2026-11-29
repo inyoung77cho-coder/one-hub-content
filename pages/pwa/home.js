@@ -197,7 +197,7 @@ export default function HomeSimplePage() {
         )))}
       </div>
 
-      <Link href="/pwa/assets" className="hm-all">전체 자산 화면 보기 ›</Link>
+      <Link href="/pwa/assets?full=1" className="hm-all">전체 자산 화면 보기 ›</Link>{/* [S56-1] ?full=1 = 첫 화면 가드 통과(종전 화면) */}
 
       <BottomNav active="assets" />
 

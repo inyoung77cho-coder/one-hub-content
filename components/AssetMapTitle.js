@@ -5,6 +5,7 @@
 //   (참고: memory의 header_position_consistency — 같은 UI를 여러 곳에 손으로 복제하면 어긋난다).
 import { useRouter } from "next/router";
 import RotatingPageTitle from "./RotatingPageTitle";
+import { assetsHref } from "../lib/homeScreen"; // [S56-2] '주식'(종전 화면) 이동은 클릭 시점에 첫 화면 설정으로
 
 const ASSET_MAP_VIEWS = [
   { label: "주식", href: "/pwa/assets" },
@@ -28,11 +29,11 @@ export default function AssetMapTitle({ current, onChangeView }) {
         onChange={(i) => {
           const v = ASSET_MAP_VIEWS[i];
           if (v.label === "주식" && onChangeView) onChangeView(i);
-          else router.push(v.href);
+          else router.push(v.href === "/pwa/assets" ? assetsHref() : v.href);
         }}
         onLabelClick={(item) => {
           const v = ASSET_MAP_VIEWS.find((x) => x.label === item.suffix);
-          if (v) router.push(v.href);
+          if (v) router.push(v.href === "/pwa/assets" ? assetsHref() : v.href);
         }}
       />
       <style jsx>{`
