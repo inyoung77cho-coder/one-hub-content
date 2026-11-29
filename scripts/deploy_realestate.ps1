@@ -38,7 +38,10 @@ $D = Get-Date -Format "yyyyMMdd_HHmmss"
 function Invoke-Remote([string]$script) {
   # PowerShell here-string 은 CRLF — 서버 bash 가 '\r' 에서 깨진다(deploy_auto_trade.ps1 2026-09-25 사고). LF 로 바꿔 보낸다.
   $s = $script -replace "`r`n", "`n"
-  ssh -i $KEY $SRV $s
+  # [S52 배포 수정] PS 5.1 은 네이티브 인자 안의 큰따옴표를 지운다(2026-11-29 첫 실배포에서 백업 파이썬이 SyntaxError).
+  #   스크립트를 base64 로 감싸 보내고 서버에서 풀어 bash 로 실행한다 — 따옴표·한글·줄바꿈이 그대로 간다.
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))
+  ssh -i $KEY $SRV "echo $b64 | base64 -d | bash"
 }
 
 $names = @($Files | ForEach-Object { Split-Path $_ -Leaf })
