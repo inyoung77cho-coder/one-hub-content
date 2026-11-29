@@ -13,6 +13,8 @@ import Link from "next/link";
 import { getDailyDecomposition } from "../lib/decompose";
 import { fetchLiveEtfKrw } from "../lib/etfLive";
 import { getAllStockPositions } from "../lib/allHoldings";
+import { getIsOperator } from "../lib/isOperator"; // [S54/자산설명] 운영자만(S54-A)
+import { buildExplainFacts, validateExplain, readExplainCache, requestExplainOnce } from "../lib/assetExplain"; // [S54/자산설명] 사실표→문장(후검증)
 
 // [S50] 표시 기준 — 운용자산 대비 비율. 상수 한 곳에만 둔다.
 export const SLOT_THRESHOLD_RATIO = 0.002;   // 운용자산의 0.2%
@@ -134,6 +136,31 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
 
   const m = res ? buildSlotModel(res.r, operatingUk, res.names) : null;
   const bigCount = m ? m.big.length : 0;
+  // [S54/자산설명] 운영자에게만, 고유·섹터 큰 줄이 있는 날에만, 하루 1회 — 사실표를 문장으로(후검증 통과분만).
+  //   기존 표시는 그대로 두고 문장을 '덧붙인다'. 문장이 없어도(버림·실패·대기) 화면은 완전하다.
+  //   캐시된 문장도 표시할 때마다 지금 숫자로 다시 검증한다(장중에 숫자가 바뀌면 숨긴다).
+  const [say, setSay] = useState(null);
+  const factsText = m && m.big.length && Number(operatingUk) > 0 ? (() => {
+    const withBasis = { ...m,
+      big: m.big.map((b) => ({ ...b, basis: basisLabel(b.market, b.date, now) })),
+      minor: m.minor.map((x) => ({ ...x, basis: x.markets.map((k) => basisLabel(k, m.asOf[k], now)).filter(Boolean).join(" · ") })) };
+    return buildExplainFacts(withBasis, operatingUk);
+  })() : null;
+  const factsKey = factsText ? factsText.text : "";
+  useEffect(() => {
+    let alive = true;
+    setSay(null);
+    if (!factsText) return () => { alive = false; };
+    getIsOperator().then(async (isOp) => {
+      if (!isOp || !alive) return;
+      const c = readExplainCache() || await requestExplainOnce(factsText);
+      if (!alive || !c || c.status !== "ok") return;
+      const v = validateExplain(c.text, factsText);
+      if (v.ok) setSay(v.text);
+    }).catch(() => {});
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [factsKey]);
   useEffect(() => { if (onBigRows) onBigRows(done ? bigCount : null); }, [done, bigCount, onBigRows]);
   if (!m) return null;
 
@@ -160,6 +187,8 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
           ))}
         </div>
       )}
+
+      {say && <p className="tcs-say"><span className="tcs-say-k">버니 요약</span>{say}</p>}
 
       <div className="tcs-box">
         {m.big.map((b) => {
@@ -207,6 +236,8 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
         .tcs-nd p { margin: 0; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.5; overflow-wrap: anywhere; }
         .tcs-nd p + p { margin-top: 5px; }
         .tcs-nd b { color: var(--color-warning-ink); font-weight: 800; }
+        .tcs-say { margin: 0 0 5px; font-size: var(--fs-2); line-height: 1.45; color: var(--color-ink); overflow-wrap: anywhere; }
+        .tcs-say-k { font-size: var(--fs-1); font-weight: 800; color: var(--ob-ink); background: var(--ob-soft); border-radius: 4px; padding: 0 5px; margin-right: 6px; }
         .tcs-box { background: var(--color-card); border: 1px solid var(--color-line); border-radius: var(--radius-sm); overflow: hidden; }
         .tcs :global(.tcs-big) { display: block; border-left: 3px solid var(--color-warning); padding: 5px 12px; color: var(--color-ink); text-decoration: none; }
         .tcs :global(.tcs-big + .tcs-big) { border-top: 1px solid var(--color-line); }

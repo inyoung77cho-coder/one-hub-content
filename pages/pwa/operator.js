@@ -12,6 +12,7 @@ import TopNav from "../../components/TopNav";
 import SegTabs from "../../components/shared/SegTabs";
 import SpotOpPanel, { spotStamp, SPOT_BY } from "../../components/input/SpotOpPanel";
 import { REPORT_CATS, weekOf, getNoteForWeek, getRecentWeeks, saveReportNote } from "../../lib/reportNotes";
+import { readExplainCounts, readExplainCache, explainDay } from "../../lib/assetExplain"; // [S54/자산설명] 호출 횟수(본문 없음)
 
 const TABS = [
   { key: "spot", label: "현장 메모" },
@@ -70,6 +71,7 @@ export default function OperatorPage() {
       </header>
 
       <div className="tabs"><SegTabs items={TABS} index={tab} onChange={setTab} ariaLabel="콘텐츠 운영" /></div>
+      <ExplainStats />
 
       {tab === 0 && <SpotTab />}
       {tab === 1 && <ReportTab />}
@@ -84,6 +86,25 @@ export default function OperatorPage() {
         .tabs { margin-bottom: 12px; }
       `}</style>
     </div>
+  );
+}
+
+// ── [S54/자산설명] 자산 설명 호출 횟수 — 이 기기 기록(본문 없음). 하루 1회 상한이 지켜지는지 운영자가 본다. ──
+function ExplainStats() {
+  const [s, setS] = useState(null);
+  useEffect(() => {
+    const m = readExplainCounts();
+    const today = explainDay();
+    const week = Object.entries(m).filter(([d]) => d >= explainDay(Date.now() - 6 * 86400000)).reduce((a, [, n]) => a + (Number(n) || 0), 0);
+    const c = readExplainCache();
+    const ST = { ok: "문장 표시", rejected: "후검증에서 버림", failed: "실패", pending: "대기 중" };
+    setS({ today: Number(m[today]) || 0, week, state: c ? (ST[c.status] || c.status) + (c.reason ? ` (${c.reason})` : "") : null });
+  }, []);
+  if (!s) return null;
+  return (
+    <p style={{ margin: "0 0 10px", fontSize: "var(--fs-1)", color: "var(--color-ink-2)" }}>
+      자산 설명(LLM) 호출 — 오늘 {s.today}회 · 최근 7일 {s.week}회{s.state ? ` · 오늘 결과: ${s.state}` : ""} <span style={{ opacity: 0.8 }}>(이 기기 기준 · 본문 저장 안 함)</span>
+    </p>
   );
 }
 
