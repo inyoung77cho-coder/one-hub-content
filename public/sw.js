@@ -1,7 +1,7 @@
 // public/sw.js — ONE-HUB PWA Service Worker
 
 // [V1] 배포마다 갱신 → 구 SW 강제 교체 트리거. 설정 화면에도 표기(사용자가 최신 여부 확인).
-const SW_VERSION = 'v10.4-20261014';
+const SW_VERSION = 'v10.5-20261129'; // [SW-FIX] GET 외 요청 미관여 · 실패 시 빈 응답 대신 오류/안내(CACHE_VERSION 은 그대로 — 캐시 삭제 없음)
 // [S43] v29→v30: 영어 오디오(speak/audio)가 SWR 캐시에 '빈 파일(고장 때)'로 박혀 음성이 안 나오던
 //   사고를 끊는다. 버전을 올리면 activate 에서 구 onehub-v29/-api 캐시(오염분 포함)를 전부 삭제한다.
 const CACHE_VERSION = 'onehub-v30';
@@ -20,6 +20,17 @@ const LANDING = {
 };
 const CACHE_NAME = CACHE_VERSION;
 const STATIC_ASSETS = ['/pwa', '/icons/icon-192.png', '/icons/icon-512.png'];
+
+// [SW-FIX 2026-11-29] 페이지 이동이 네트워크 실패 + 캐시 없음일 때 돌려줄 안내 화면.
+//   예전엔 caches.match() 의 빈 값(undefined)을 그대로 respondWith 에 넘겨 'Failed to convert value to Response' 오류가 났다.
+//   저장하지 않는다(no-store) — 다음 이동 때 다시 네트워크를 시도한다.
+const OFFLINE_HTML = '<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>연결 끊김 · ONE-HUB</title></head>' +
+  '<body style="margin:0;font-family:system-ui,-apple-system,sans-serif;text-align:center;padding:64px 20px;color:#1f2937;background:#f5f7fb">' +
+  '<h1 style="font-size:20px;margin:0 0 8px">연결이 끊겼습니다</h1><p style="margin:0;color:#6b7280;font-size:15px">인터넷 연결을 확인한 뒤 다시 시도해 주세요.</p>' +
+  '<button type="button" onclick="location.reload()" style="margin-top:18px;padding:10px 20px;border:0;border-radius:999px;background:#2563eb;color:#fff;font-size:15px;font-weight:700">다시 시도</button></body></html>';
+function offlinePage() {
+  return new Response(OFFLINE_HTML, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -44,6 +55,9 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  // [SW-FIX] GET 이 아니면 관여하지 않는다(브라우저 기본 네트워크). 예전엔 /api 밖의 POST(예: Vercel Analytics
+  //   /_vercel/insights/view)가 맨 아래 cache-first 분기로 가서 cache.put(POST) 오류가 페이지마다 났다.
+  if (event.request.method !== 'GET') return;
   const url = event.request.url;
 
   // [S29-3] API 요청 — 읽기 전용 GET 만 stale-while-revalidate(재방문 즉시 + 백그라운드 갱신).
@@ -60,7 +74,7 @@ self.addEventListener('fetch', (event) => {
             const network = fetch(event.request).then((response) => {
               if (response && response.status === 200) cache.put(event.request, response.clone());
               return response;
-            }).catch(() => cached);
+            }).catch(() => cached || Response.error()); // [SW-FIX] 캐시도 없으면 빈 값 대신 네트워크 오류
             return cached || network; // 캐시 있으면 즉시 + 백그라운드 갱신, 없으면 네트워크
           })
         )
@@ -79,7 +93,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
         return response;
-      }).catch(() => caches.match(event.request))
+      }).catch(() => caches.match(event.request).then((hit) => hit || offlinePage())) // [SW-FIX] 캐시 없으면 안내 화면
     );
     return;
   }
@@ -94,7 +108,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
         return response;
-      }).catch(() => cached);
+      }).catch(() => Response.error()); // [SW-FIX] 여기 오면 cached 는 늘 비어 있다 — 빈 값 대신 네트워크 오류
     })
   );
 });
