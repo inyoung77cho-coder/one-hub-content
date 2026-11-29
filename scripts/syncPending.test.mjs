@@ -40,7 +40,7 @@ const T0 = Date.now() - 60000;
 server = { device: "pc", updatedAt: T0, payload: {
   onehub_re_my_property: JSON.stringify({ name: "가상아파트", pyeong: 84, buyUk: 6 }),
   onehub_re_properties: JSON.stringify([{ id: 1, name: "가상전세", valueUk: 8, deposit: 5 }]),
-  onehub_onboard_assets: JSON.stringify({ cash_uk: 0.1 }),
+  onehub_onboard_assets: JSON.stringify({ realestate_uk: 14, cash_uk: 0.1 }),
 } };
 
 // 1) 기기2 — 받아오기 실패(offline) 상태에서 편집
@@ -64,9 +64,10 @@ chk("기기2 로컬에 집 2채 들어옴", !!localStorage.getItem("onehub_re_my
 // 3) 보류 편집(0.3, 더 나중) 이 원격(0.1) 을 이긴다
 chk("보류 편집 우선(현금 0.3 유지)", JSON.parse(localStorage.getItem("onehub_onboard_assets")).cash_uk === 0.3);
 await sleep(1800);
+chk("묶음 키 칸 단위 합치기(부동산 14 유지 + 현금 0.3)", (() => { const o = JSON.parse(localStorage.getItem("onehub_onboard_assets")); return o.realestate_uk === 14 && o.cash_uk === 0.3; })());
 chk("합류 후 POST 1회", posts.length === 1);
 chk("서버 묶음에 셋 다(집 2채 + 현금 0.3)", !!server.payload.onehub_re_my_property && !!server.payload.onehub_re_properties
-  && JSON.parse(server.payload.onehub_onboard_assets).cash_uk === 0.3);
+  && JSON.parse(server.payload.onehub_onboard_assets).cash_uk === 0.3 && JSON.parse(server.payload.onehub_onboard_assets).realestate_uk === 14);
 chk("보류 표시 해소", S.getPushError() === null);
 chk("pendingAt 정리", !JSON.parse(localStorage.getItem("onehub_sync_meta")).pendingAt);
 
@@ -80,6 +81,10 @@ chk("ready 편집 → POST 1회 추가(회귀 없음)", posts.length === 2 && po
 const before = posts.length;
 await S.retrySync();
 chk("ready 에서 retrySync 무동작", S.getSyncState() === "ready" && posts.length === before && readyFired === 1);
+
+// 6) 순수 함수 — 칸 단위 합치기 규칙
+chk("mergePendingFields: 로컬 null 칸은 서버 값 유지", S.mergePendingFields(JSON.stringify({ cash_uk: 0.3, stock_uk: null }), JSON.stringify({ stock_uk: 2, realestate_uk: 14 })) === JSON.stringify({ stock_uk: 2, realestate_uk: 14, cash_uk: 0.3 }));
+chk("mergePendingFields: 깨진 값이면 로컬 그대로", S.mergePendingFields("x", "{}") === "x");
 
 cleanup();
 console.log(`\n${P} PASS / ${F} FAIL`);
