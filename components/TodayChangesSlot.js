@@ -1,0 +1,218 @@
+// [S50] "오늘 달라진 것" 슬롯 — S49 분해(lib/decompose.js)의 결과를 첫 화면에 '표시만' 한다.
+//   ★ 계산하지 않는다: 조각·금액·묶음은 전부 getDailyDecomposition() 반환값 그대로. 자산 합산도 하지 않는다
+//     (기준 금액에 쓰는 운용자산은 첫 화면이 getLedger() 에서 읽은 operating_uk 를 prop 으로 받는다).
+//   ★ 요인마다 표시 규칙이 다르다:
+//     고유·섹터 = 기준(운용자산 × SLOT_THRESHOLD_RATIO)을 넘으면 큰 줄(금액 절대값 큰 순, 최대 SLOT_MAX_BIG_ROWS)
+//     시장·환율 = 항상 작은 줄(탭 없음) — 매일 크게 움직이지만 할 일이 없다
+//   ★ 기준일: 각 줄에 그 줄이 쓴 종가의 실제 날짜(decompose 의 to = /api/etf/history closes 마지막 date).
+//     오늘 날짜를 찍지 않는다. 그 날짜가 아직 장 중이면 '장중', 마감 직후 1시간은 '기준', 그 뒤·지난 날은 '종가'.
+//   ★ 원인 설명을 쓰지 않는다(LLM 은 S54). '추가 조사 필요'까지만. 부동산·연금·현금은 넣지 않는다.
+//   ★ 분해 실패(ok:false)·로딩·운용자산 미확인이면 슬롯을 그리지 않는다(빈 테두리·에러 없음).
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { getDailyDecomposition } from "../lib/decompose";
+import { fetchLiveEtfKrw } from "../lib/etfLive";
+import { getAllStockPositions } from "../lib/allHoldings";
+
+// [S50] 표시 기준 — 운용자산 대비 비율. 상수 한 곳에만 둔다.
+export const SLOT_THRESHOLD_RATIO = 0.002;   // 운용자산의 0.2%
+export const SLOT_MAX_BIG_ROWS = 2;          // 큰 줄 최대 개수
+
+// 섹터 벤치마크 티커 → 화면 이름(표시용 이름표일 뿐 — 매핑 판단은 decompose.js 의 BENCH 한 곳).
+const SECTOR_LABEL = { SMH: "반도체", IGV: "소프트웨어", QQQM: "나스닥100" };
+const MARKET_LABEL = { spx: "미국", kospi: "국내" };
+
+// 금액 표시(만 단위). 0 근처도 실제 부호로 — '변화 없음'으로 뭉개지 않는다.
+export function fmtMan(x, unit = "만") {
+  const v = Number(x) || 0;
+  const m = Math.round(Math.abs(v) / 1e4);
+  const sign = v > 0 ? "+" : v < 0 ? "−" : "";
+  if (m === 0) return v === 0 ? `0${unit}` : `${sign}1${unit} 미만`;
+  return `${sign}${m.toLocaleString("ko-KR")}${unit}`;
+}
+const fmtPp = (x) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(Number(x) || 0).toFixed(1)}%p`;
+
+// 시장 현지 날짜·시각
+function localParts(tz, now) {
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(now)).reduce((o, x) => ((o[x.type] = x.value), o), {});
+  return { date: `${p.year}-${p.month}-${p.day}`, min: Number(p.hour) * 60 + Number(p.minute) };
+}
+const SESSION = { // 현지 정규장(분)
+  spx: { tz: "America/New_York", open: 9 * 60 + 30, close: 16 * 60 },
+  kospi: { tz: "Asia/Seoul", open: 9 * 60, close: 15 * 60 + 30 },
+};
+// 기준일 배지 — date 는 실제 종가 날짜(YYYY-MM-DD). 오늘 날짜를 만들어 넣지 않는다.
+export function basisLabel(market, date, now = Date.now()) {
+  if (!date || !SESSION[market]) return null;
+  const s = SESSION[market];
+  const loc = localParts(s.tz, now);
+  const md = `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
+  let kind = "종가";
+  // 당일 날짜: 장 중이면 '장중', 마감 직후 1시간은 확정 여부를 단정하지 않고 '기준', 그 뒤는 '종가'.
+  //   (분해 시계열 당일 캐시는 KST 07시 이전 생성분이 07시에 만료 — 미국 마감 16시 ET 뒤 1시간+ 이후 다시 받는다)
+  if (date >= loc.date) kind = loc.min < s.close ? "장중" : loc.min < s.close + 60 ? "기준" : "종가";
+  return `${MARKET_LABEL[market]} ${md} ${kind}`;
+}
+
+// 표시 모델 — decompose 결과를 줄로 나누기만 한다(새 수치 계산 없음, 비교·정렬만).
+export function buildSlotModel(r, operatingUk, names = {}) {
+  if (!r || !r.ok || !(Number(operatingUk) > 0)) return null;
+  const withAmt = (r.items || []).filter((it) => it.amountBy);
+  if (!withAmt.length) return null;
+  const threshold = Number(operatingUk) * 1e8 * SLOT_THRESHOLD_RATIO;
+  const cands = [
+    ...withAmt.map((it) => ({
+      type: "own", key: `own:${it.target}`, amt: it.amountBy.own, pp: it.own,
+      title: `${names[it.target] || it.target} 고유`, market: it.marketIndex, date: it.to,
+      href: it.kind === "stock" ? "/pwa?tab=portfolio" : "/pwa/etf",
+    })),
+    ...(r.sectorGroups || []).map((g) => ({
+      type: "sector", key: `sec:${g.bench}`, amt: g.amount, members: g.members,
+      title: `${SECTOR_LABEL[g.bench] || g.bench} 섹터`, market: "spx", date: g.to, href: "/pwa/etf",
+    })),
+  ];
+  const big = cands.filter((c) => Math.abs(c.amt) >= threshold)
+    .sort((a, b) => Math.abs(b.amt) - Math.abs(a.amt))
+    .slice(0, SLOT_MAX_BIG_ROWS);
+  // 시장별 기준일(분해된 대상의 실제 종가 날짜)
+  const asOf = r.asOf || {};
+  const mkts = ["spx", "kospi"].filter((k) => asOf[k]); // 미국 → 국내 순
+  const hasUs = withAmt.some((it) => it.marketIndex === "spx");
+  const minor = [
+    ...(hasUs ? [{ key: "fx", icon: "💱", label: "환율", amt: r.byFactor.fx, markets: ["spx"] }] : []),
+    { key: "market", icon: "📉", label: "시장", amt: r.byFactor.market, markets: mkts },
+  ];
+  // 큰 줄에 고유가 하나도 없으면 고유 합계를 작은 줄로 알린다(금액은 decompose 의 byFactor 그대로).
+  const ownBelow = !big.some((b) => b.type === "own");
+  if (big.length && ownBelow) minor.push({ key: "own", icon: "🎯", label: "종목 고유", amt: r.byFactor.own, markets: mkts });
+  // 분해하지 못한 것 — 이유를 그대로, 같은 이유끼리 묶는다.
+  const byReason = new Map();
+  (r.missing || []).forEach((m) => {
+    const k = m.reason || "이유 미상";
+    if (!byReason.has(k)) byReason.set(k, []);
+    byReason.get(k).push(names[m.target] || m.target);
+  });
+  const missing = [...byReason.entries()].map(([reason, targets]) => ({ reason, targets }));
+  return {
+    threshold, big, minor, missing, asOf,
+    quiet: big.length === 0,
+    total: r.totalDelta, fxMarket: (hasUs ? r.byFactor.fx : 0) + r.byFactor.market,
+  };
+}
+
+function Basis({ market, date, now }) {
+  const t = basisLabel(market, date, now);
+  return t ? <span className="tcs-asof">{t}</span> : null;
+}
+
+export default function TodayChangesSlot({ trader, operatingUk }) {
+  const [res, setRes] = useState(null);       // { r, names } | null(로딩·실패)
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    let alive = true;
+    const run = async () => {
+      try {
+        const [etfLive, stockPositions] = await Promise.all([
+          fetchLiveEtfKrw(trader).catch(() => null),
+          getAllStockPositions(trader).catch(() => []),
+        ]);
+        const r = await getDailyDecomposition({ etfLive, stockPositions });
+        const names = {};
+        (stockPositions || []).forEach((p) => { if (p?.code && p?.name) names[String(p.code).toUpperCase()] = p.name; });
+        if (alive) { setRes(r && r.ok ? { r, names } : null); setNow(Date.now()); }
+      } catch {
+        if (alive) setRes(null); // 실패 → 슬롯 없음(조용히)
+      }
+    };
+    run();
+    const onChange = () => run();
+    window.addEventListener("onehub-assets-change", onChange);
+    return () => { alive = false; window.removeEventListener("onehub-assets-change", onChange); };
+  }, [trader]);
+
+  const m = res ? buildSlotModel(res.r, operatingUk, res.names) : null;
+  if (!m) return null;
+
+  return (
+    <section className="tcs" aria-label="오늘 달라진 것">
+      <div className="tcs-hd"><span className="tcs-tt">오늘 달라진 것</span><span className="tcs-ln" aria-hidden="true" /></div>
+
+      {m.big.map((b) => (
+        <Link key={b.key} href={b.href} className="tcs-big">
+          <span className="tcs-top">
+            <b className="tcs-name u-1line">{b.title}</b>
+            <span className={`tcs-amt ${b.amt < 0 ? "dn" : "up"}`}>{fmtMan(b.amt)}</span>
+          </span>
+          {b.type === "own" ? (
+            <span className="tcs-mm">시장·섹터로 설명되지 않는 움직임입니다<br /><b>{fmtPp(b.pp)}</b> · 추가 조사 필요 <Basis market={b.market} date={b.date} now={now} /></span>
+          ) : (
+            <span className="tcs-mm">영향받은 보유 <b>{b.members.length}종목</b> · {b.members.join(" · ")}<br /><Basis market={b.market} date={b.date} now={now} /></span>
+          )}
+        </Link>
+      ))}
+
+      {m.quiet && (
+        <div className="tcs-quiet" role="status">
+          <b>오늘은 내 종목 이야기가 없습니다</b>
+          <p>움직인 {fmtMan(m.total, "만원")} 중 환율과 시장이 {fmtMan(m.fxMarket, "만원")}입니다.<br />종목 고유·섹터 움직임은 기준({fmtMan(m.threshold, "만원").replace(/^\+/, "")}) 아래입니다.</p>
+        </div>
+      )}
+
+      <div className="tcs-minor">
+        {m.minor.map((x) => (
+          <div key={x.key} className="tcs-mr">
+            <span className="tcs-ml"><span aria-hidden="true">{x.icon} </span>{x.label}
+              <span className="tcs-mb">{x.markets.map((k) => basisLabel(k, m.asOf[k], now)).filter(Boolean).join(" · ")}</span>
+            </span>
+            <b>{fmtMan(x.amt)}</b>
+          </div>
+        ))}
+        <div className="tcs-cap">내가 할 일은 없습니다{m.big.length && !m.big.some((b) => b.type === "own") ? " · 고유 움직임은 기준 아래입니다" : ""}</div>
+      </div>
+
+      {m.missing.length > 0 && (
+        <div className="tcs-needs">
+          {m.missing.map((g) => (
+            <div key={g.reason} className="tcs-nd">
+              <b>⚠ {g.targets.slice(0, 4).join(" · ")}{g.targets.length > 4 ? ` 외 ${g.targets.length - 4}` : ""}</b>
+              <p>{g.reason} — 추가 조사 필요</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <style jsx>{`
+        .tcs { margin: 4px 0 12px; }
+        .tcs-hd { display: flex; align-items: center; gap: 9px; margin: 6px 0 8px; }
+        .tcs-tt { font-size: var(--fs-2); font-weight: 900; color: var(--color-ink-2); white-space: nowrap; }
+        .tcs-ln { flex: 1; height: 1px; background: var(--color-line); }
+        .tcs :global(.tcs-big) { display: block; background: var(--color-card); border: 1px solid var(--color-line); border-left: 3px solid var(--color-warning); border-radius: var(--radius-sm); padding: 11px 14px; margin-bottom: 8px; color: var(--color-ink); text-decoration: none; }
+        .tcs :global(.tcs-big:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+        .tcs :global(.tcs-big:active) { background: var(--color-card-soft); }
+        .tcs-top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2px; }
+        .tcs-name { flex: 1; min-width: 0; font-size: var(--fs-3); font-weight: 800; }
+        .tcs-amt { font-size: var(--fs-5); font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .tcs-amt.dn { color: var(--color-danger); }
+        .tcs-amt.up { color: var(--color-success-ink); }
+        .tcs-mm { display: block; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.5; overflow-wrap: anywhere; }
+        .tcs-mm b { color: var(--color-ink); font-weight: 700; }
+        .tcs :global(.tcs-asof) { display: inline-block; font-size: var(--fs-1); font-weight: 700; color: var(--color-ink-2); background: var(--color-card-soft); padding: 1px 6px; border-radius: 5px; margin-top: 2px; vertical-align: 1px; }
+        .tcs-quiet { background: var(--color-success-soft); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 8px; }
+        .tcs-quiet b { display: block; font-size: var(--fs-3); font-weight: 800; color: var(--color-ink); margin-bottom: 2px; }
+        .tcs-quiet p { margin: 0; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.55; font-variant-numeric: tabular-nums; }
+        .tcs-minor { background: var(--color-card-soft); border-radius: var(--radius-sm); padding: 9px 13px; margin-bottom: 8px; }
+        .tcs-mr { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: var(--fs-2); color: var(--color-ink-2); padding: 2px 0; }
+        .tcs-ml { min-width: 0; }
+        .tcs-mb { margin-left: 6px; font-size: var(--fs-1); color: var(--color-ink-2); }
+        .tcs-mr b { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--color-ink); white-space: nowrap; }
+        .tcs-cap { font-size: var(--fs-1); color: var(--color-ink-2); margin-top: 3px; line-height: 1.5; }
+        .tcs-needs { background: var(--color-warning-soft); border-radius: var(--radius-sm); padding: 9px 13px; margin-bottom: 8px; }
+        .tcs-nd + .tcs-nd { margin-top: 6px; }
+        .tcs-nd b { font-size: var(--fs-2); font-weight: 800; color: var(--color-warning-ink); overflow-wrap: anywhere; }
+        .tcs-nd p { margin: 2px 0 0; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.5; }
+      `}</style>
+    </section>
+  );
+}

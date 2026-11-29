@@ -14,6 +14,7 @@ import AppHeader from "../../components/AppHeader";
 import BottomNav from "../../components/BottomNav";
 import LastUpdated from "../../components/LastUpdated";
 import { logInterest } from "../../lib/interestLog"; // [S48-2] 자산군 줄 탭(tap 1) — 화면 변화 없음
+import TodayChangesSlot from "../../components/TodayChangesSlot"; // [S50] 오늘 달라진 것(분해 표시만)
 
 const uk = (v) => (v == null || !Number.isFinite(Number(v)) ? "—" : `${Number(v).toFixed(2)}억`);
 const num = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -179,6 +180,8 @@ export default function HomeSimplePage() {
           </Link>
         ))}
       </nav>
+
+      {status === "ok" && <TodayChangesSlot trader={trader} operatingUk={opUk} />}
 
       <div className="hm-card sub">
         {subRows.map((r) => (r.href ? (
