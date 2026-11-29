@@ -19,7 +19,7 @@ import { getIsOperator } from "../lib/isOperator";
 import { getConsent, getDay, patchDay, addNote, todayKst } from "../lib/buddyStore"; // [B3/버니] 오늘의 흐름 읽기·피드백·자료(레코드 모양 그대로)
 import { loadFacts } from "../lib/buddyFacts";
 import {
-  readExplainCache, requestExplainOnce, validateExplain,
+  readExplainCache, requestExplainOnce, validateExplain, explainRetriable,
   validateChat, chatReplyFor, CHAT_REPLY_ADVICE, CHAT_ADVICE_Q,
   readChatCount, bumpChatCount, CHAT_DAILY_LIMIT, CHAT_LIMIT_TEXT,
 } from "../lib/assetExplain";
@@ -116,7 +116,7 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
     (async () => {
       // 오늘 캐시가 있으면 그것만(호출 없음). 없으면 '오늘 처음 연 화면'에서만 하루 1회 요청한다.
       let c = readExplainCache();
-      if (!c && first) { setLine({ kind: "wait", text: "" }); c = await requestExplainOnce(facts54); }
+      if ((!c || explainRetriable(c)) && first) { setLine({ kind: "wait", text: "" }); c = await requestExplainOnce(facts54); } // [BUNNY-KEY] 엔진에 닿지 않은 실패는 다시 시도
       if (!alive) return;
       if (!c || c.status !== "ok") { setLine({ kind: "failed", text: "" }); return; }
       const v = validateExplain(c.text, facts54); // ★표시할 때마다 지금 숫자로 다시 검증
