@@ -70,9 +70,13 @@ async function resolveOne(rawIn, market) {
   const raw = String(rawIn || "").trim().toLowerCase().replace(/[^a-z0-9.]/g, "");
   if (!raw) return null;
   const mkt = String(market || "").toLowerCase();
-  const isKr = mkt === "kr" || (/^\d+$/.test(raw) && mkt !== "us");
-  const base = raw.includes(".") ? raw.split(".")[0] : raw;
-  const stooqSym = raw.includes(".") ? raw : (isKr ? `${raw}.kr` : `${raw}.us`);
+  // [ETF-A] 증권사 형식 국내 코드(A133690) — A 를 떼고 국내로 조회한다. 종전엔 숫자가 아니라 미국 티커로 보고
+  //   Yahoo "A133690" 를 물어 '없음' → 시세 누락(ETF 금액에서 빠짐). 응답 키(ticker)는 입력 그대로 둔다(클라 매칭 유지).
+  const krA = /^a\d{6}$/.test(raw);
+  const sym = krA ? raw.slice(1) : raw;
+  const isKr = krA || mkt === "kr" || (/^\d+$/.test(sym) && mkt !== "us");
+  const base = sym.includes(".") ? sym.split(".")[0] : sym;
+  const stooqSym = sym.includes(".") ? sym : (isKr ? `${sym}.kr` : `${sym}.us`);
   const ccy = isKr ? "KRW" : "USD";
   let q = null, source = null;
   const candidates = isKr ? [`${base}.KS`, `${base}.KQ`] : [base.toUpperCase()];
