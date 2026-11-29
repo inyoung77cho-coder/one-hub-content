@@ -25,7 +25,9 @@ import {
 } from "../lib/assetExplain";
 import { BUNNY_TEXT, quietLine, seenToday, markSeen, movementText, buildChatFacts, suggestChips,
   readTodayFlow, flowKey, flowVote, toggleFlowVote, addFlowNote, flowTopicPayload, flowTopicText,
-  FLOW_QUIET_TEXT, FLOW_NONE_TEXT, FLOW_CHIPS } from "../lib/bunnyHome"; // [B3/버니] 흐름 helpers
+  FLOW_QUIET_TEXT, FLOW_CHIPS } from "../lib/bunnyHome"; // [B3/버니] 흐름 helpers
+import { useBuddyRun, errKo } from "../lib/buddyRun"; // [B5/버니] 생성 공용 훅(/pwa/buddy 와 같은 것)
+import { RUN_TEXT } from "../lib/bunnyVoice"; // [B5/버니] 한 인격 — 정리 문구는 /pwa/buddy 와 같은 말
 import { getSyncState, SYNC_EVENT } from "../lib/syncManager"; // [B2/버니] 동기화 전에는 묻지 않는다(읽기만)
 import { parseAmountKo, fmtAmountKo } from "../lib/parseAmountKo"; // [B2/버니] 금액은 코드로만 읽는다
 import { OB_TEXT, onboardPlan, rangeCheck, saveOnboardValue, markOnboarded } from "../lib/bunnyOnboard"; // [B2/버니]
@@ -80,6 +82,10 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
   const [flowNote, setFlowNote] = useState("");   // "담았어요" 같은 상태 한 줄(메모리)
   const reloadFlow = useCallback(() => { try { setFlow(readTodayFlow(trader, getDay, todayKst)); } catch { setFlow({ date: "", state: "none", topics: [], feedback: {} }); } }, [trader]);
   useEffect(() => { reloadFlow(); }, [reloadFlow]);
+  // [B5/버니] 첫 화면에서도 정리(생성) — /pwa/buddy 와 같은 공용 훅. 누를 때만 시작·동의 전 호출 없음·진행 중이던 작업은 이어받기.
+  //   끝나면 buddyStore 에 저장되고 B3 가 그 결과를 읽어 그린다. 하루 1회: 그날 결과가 있으면 버튼을 그리지 않는다.
+  const [runDay] = useState(() => todayKst());
+  const run = useBuddyRun({ trader, today: runDay, allowed: isOp === true, consent: !!consent, onDone: () => reloadFlow() });
   const audioRef = useRef(null);
   const guardRef = useRef(null);
 
@@ -255,9 +261,18 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
           {/* [B3/버니] 오늘의 흐름 — 저장된 글 그대로(다시 만들지 않는다). 정리 전이면 /pwa/buddy 로 보내기만(여기서 생성하지 않는다) */}
           <div className="hb-flow">
             <p className="hb-flk">오늘의 흐름</p>
-            {flow.state === "none" && (
-              <p className="hb-bub bunny">{FLOW_NONE_TEXT} <Link href="/pwa/buddy" className="hb-link">버니 화면에서 정리하기 →</Link></p>
-            )}
+            {flow.state === "none" && (run.gen.state === "run" ? (
+              <p className="hb-bub bunny" role="status">{RUN_TEXT.running(run.gen.stage)}</p>
+            ) : (<>
+              {/* [B5/버니] 그 자리에서 정리 — 사람이 눌러야 시작(자동 시작 없음). 상세·자료 주기는 /pwa/buddy 링크로 */}
+              <p className="hb-bub bunny">{RUN_TEXT.ask}{" "}
+                <button type="button" className="hb-b pri in" onClick={() => run.generate({ notes: (getDay(trader, runDay) || {}).notes || [] })}>정리하기</button>
+              </p>
+              {run.gen.state === "failed" && (
+                <p className="hb-bub bunny fixed" role="status">{run.gen.error === "facts" ? RUN_TEXT.factsFailed : errKo(run.gen.error)}</p>
+              )}
+              <p className="hb-fn"><Link href="/pwa/buddy" className="hb-link">버니 화면에서 정리하기 →</Link></p>
+            </>))}
             {flow.state === "quiet" && <p className="hb-bub bunny">{FLOW_QUIET_TEXT}</p>}
             {flow.state === "topics" && flow.topics.map((t, i) => {
               const on = selFlow === i;

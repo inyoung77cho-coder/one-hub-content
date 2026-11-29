@@ -8,37 +8,21 @@
 //   ★읽어 주기: [브리핑 듣기] 탭에서 만든 Audio 요소 하나를 재사용(S49 와 같은 이유 — iOS 자동재생). 자동 재생 없음.
 //   ★동의 전에는 어떤 것도 서버로 보내지 않는다(사실표 계산은 기기 안에서만).
 //   3단계(질문·조사·피드백)·4단계(어제 이후)는 이 화면에 아직 그리지 않는다.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react"; // [B5/버니] useCallback 은 lib/buddyRun.js 로(쓰던 곳이 그쪽으로 옮겨감)
 import Head from "next/head";
 import AppHeader from "../../components/AppHeader";
 import BottomNav from "../../components/BottomNav";
 import TutorBunny from "../../components/TutorBunny";
 import { getTrader } from "../../lib/trader";
-import { loadFacts } from "../../lib/buddyFacts";
 import { ukWords } from "../../lib/briefingScript";
-import { getConsent, setConsent, revokeConsent, todayKst, getDay, saveResult, patchDay, addNote, removeNote } from "../../lib/buddyStore";
+import { getConsent, setConsent, revokeConsent, todayKst, getDay, addNote, removeNote } from "../../lib/buddyStore";
+import { useBuddyRun, errKo } from "../../lib/buddyRun"; // [B5/버니] 생성 로직(사실표·daily·job 폴링·이어받기·에러 문구)을 공용 모듈로 — 동작 동일
 
 const TEACHER_KEY = "onehub_tutor_teacher"; // S49 선생님 선택을 그대로 따른다
-const POLL_MS = 3000;
-const POLL_MAX_MS = 6 * 60 * 1000;
-const AUDIO_START_GUARD_MS = 15000;
-const JOB_RESUME_MS = 50 * 60 * 1000; // 엔진은 작업 결과를 1시간 보관 — 그보다 짧게만 이어 받는다
+const AUDIO_START_GUARD_MS = 15000; // [B5/버니] POLL_MS·POLL_MAX_MS·JOB_RESUME_MS 는 lib/buddyRun.js 로(값 그대로)
 
 const CLASS_KO = { stock: "주식", etf: "ETF", realestate: "부동산", cash: "현금", pension: "연금" };
-const ERR_KO = {
-  buddy_key_missing: "서버 연결 키가 설정되지 않았습니다(Vercel 환경변수 ENGLISH_ADMIN_KEY).",
-  buddy_disabled: "엔진 쪽 키가 설정되지 않았습니다.",
-  unauthorized: "엔진이 연결 키를 거부했습니다.",
-  forbidden: "운영자 계정만 쓸 수 있습니다.",
-  llm_unavailable: "AI 모델을 쓸 수 없는 상태입니다.",
-  llm_failed: "버니가 정리하지 못했습니다.",
-  busy: "다른 정리가 진행 중입니다. 잠시 후 다시 눌러 주세요.",
-  proxy_failed: "엔진에 연결하지 못했습니다.",
-  job_not_found: "진행 중이던 작업을 찾지 못했습니다(엔진 재시작 등).",
-  timeout: "정리가 너무 오래 걸려 멈췄습니다.",
-  network: "네트워크 연결이 끊겼습니다.",
-};
-const errKo = (c) => ERR_KO[c] || `알 수 없는 오류(${c || "?"})`;
+// [B5/버니] 에러 코드 → 한글 문구 표(ERR_KO·errKo)는 lib/buddyRun.js 로 그대로 옮겼다.
 const WARN_KO = {
   PENSION_UNAVAILABLE: "연금 잔액", FX_UNAVAILABLE: "환율", BACKEND_UNAVAILABLE: "서버 자료", ETF_PRICE_MISSING: "일부 ETF 시세",
   SUSPECT_PRICE: "의심 시세", SYNC_PENDING: "기기 동기화", DUPLICATE_WITH_KIS: "중복 종목", AVG_PRICE_OUT_OF_RANGE: "평단 범위",
@@ -83,9 +67,6 @@ export default function BuddyPage() {
   const [teacher, setTeacher] = useState("boy");
   const [today] = useState(() => todayKst());
 
-  const [factsState, setFactsState] = useState("idle"); // idle|load|ok|error
-  const [facts, setFacts] = useState(null);
-  const [gen, setGen] = useState({ state: "idle", stage: "", error: "" }); // idle|run|done|failed
   const [result, setResult] = useState(null);
   const [savedAt, setSavedAt] = useState("");
   const [notes, setNotes] = useState([]);
@@ -102,7 +83,6 @@ export default function BuddyPage() {
   const queueRef = useRef([]);
   const readingRef = useRef(false);
   const guardRef = useRef(null);
-  const pollRef = useRef(0); // 폴링 세대 — 새 생성·언마운트 시 이전 폴링 중단
 
   // 운영자 확인(미들웨어 /api/ops 가 이미 막지만 화면도 확인 — 비관리자에게는 아무것도 보내지 않는다)
   useEffect(() => {
@@ -110,7 +90,7 @@ export default function BuddyPage() {
     fetch("/api/auth/me").then((r) => (r.ok ? r.json() : null)).then((d) => {
       if (!dead) setAllowed(!!(d && d.authenticated && d.user && d.user.role === "admin"));
     }).catch(() => { if (!dead) setAllowed(false); });
-    return () => { dead = true; pollRef.current += 1; };
+    return () => { dead = true; }; // [B5/버니] 언마운트 시 폴링 중단은 useBuddyRun 이 한다
   }, []);
 
   useEffect(() => {
@@ -118,6 +98,10 @@ export default function BuddyPage() {
     setTrader(getTrader());
     try { const t = localStorage.getItem(TEACHER_KEY); if (t === "boy" || t === "girl") setTeacher(t); } catch (e) {}
   }, []);
+
+  // [B5/버니] 생성(사실표·daily·job 폴링·이어받기)은 공용 훅 — 이 화면은 결과를 받아 그리기만 한다
+  const run = useBuddyRun({ trader, today, allowed, consent, onDone: (res, saved) => { setResult(res); setSavedAt(saved.at || ""); } });
+  const { facts, factsState, calcFacts, gen, setGen } = run;
 
   // 그날 저장된 결과·자료 복원
   useEffect(() => {
@@ -127,77 +111,11 @@ export default function BuddyPage() {
     setNotes(d?.notes || []);
   }, [trader, today]);
 
-  // 사실표 — 기기 안에서만 계산(동의와 무관하게 화면 표시용으로 계산하되, 서버 전송은 동의 후에만)
-  const calcFacts = useCallback(async () => {
-    if (!trader) return null;
-    setFactsState("load");
-    try {
-      const { facts: f } = await loadFacts(trader);
-      setFacts(f);
-      setFactsState(f.head_uk == null ? "error" : "ok");
-      return f;
-    } catch (e) {
-      setFactsState("error");
-      return null;
-    }
-  }, [trader]);
+  // 사실표 — 계산은 useBuddyRun.calcFacts(기기 안에서만). 이 화면은 열릴 때 한 번 계산해 '자산 현황'에 그린다.
   useEffect(() => { if (allowed && trader) calcFacts(); }, [allowed, trader, calcFacts]);
 
-  // ── 작업 폴링 ──
-  const poll = useCallback(async (jobId, headUk) => {
-    const gen0 = ++pollRef.current;
-    const t0 = Date.now();
-    while (gen0 === pollRef.current) {
-      if (Date.now() - t0 > POLL_MAX_MS) { setGen({ state: "failed", stage: "", error: "timeout" }); patchDay(trader, today, { job: null }); return; }
-      await new Promise((r) => setTimeout(r, POLL_MS));
-      if (gen0 !== pollRef.current) return;
-      let r, j;
-      try {
-        r = await fetch(`/api/ops/buddy/job?id=${jobId}`);
-        j = await r.json().catch(() => ({}));
-      } catch (e) { continue; } // 일시적 네트워크 끊김은 다음 주기에 다시
-      if (!r.ok) { setGen({ state: "failed", stage: "", error: j?.error || `http_${r.status}` }); patchDay(trader, today, { job: null }); return; }
-      if (j.state === "running") { setGen({ state: "run", stage: j.stage || "정리 중", error: "" }); continue; }
-      if (j.state === "done" && j.result) {
-        const saved = saveResult(trader, today, headUk, j.result);
-        patchDay(trader, today, { job: null });
-        setResult(j.result); setSavedAt(saved.at || ""); setGen({ state: "done", stage: "", error: "" });
-        return;
-      }
-      setGen({ state: "failed", stage: "", error: j.error || "llm_failed" }); patchDay(trader, today, { job: null });
-      return;
-    }
-  }, [trader, today]);
-
-  // 진행 중이던 작업 이어 받기(화면을 떠났다 돌아온 경우)
-  useEffect(() => {
-    if (!allowed || !consent || !trader) return;
-    const d = getDay(trader, today);
-    if (d?.job?.id && !d?.result && Date.now() - Date.parse(d.job.at) < JOB_RESUME_MS) {
-      setGen({ state: "run", stage: "정리 중", error: "" });
-      poll(d.job.id, d.job.head_uk ?? null);
-    }
-  }, [allowed, consent, trader, today, poll]);
-
-  const generate = async () => {
-    if (!consent || gen.state === "run") return;
-    stopReading();
-    setGen({ state: "run", stage: "사실표 계산 중", error: "" });
-    const f = (await calcFacts()) || facts;
-    if (!f) { setGen({ state: "failed", stage: "", error: "facts" }); return; }
-    let r, j;
-    try {
-      r = await fetch("/api/ops/buddy/daily", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ date: today, facts: f, my_notes: notes, prior: [] }),
-      });
-      j = await r.json().catch(() => ({}));
-    } catch (e) { setGen({ state: "failed", stage: "", error: "network" }); return; }
-    if (!r.ok || !j.job_id) { setGen({ state: "failed", stage: "", error: j?.error || `http_${r.status}` }); return; }
-    patchDay(trader, today, { job: { id: j.job_id, at: new Date().toISOString(), head_uk: f.head_uk } });
-    setGen({ state: "run", stage: "뉴스 수집 중", error: "" });
-    poll(j.job_id, f.head_uk);
-  };
+  // [B5/버니] 작업 폴링·이어받기·생성 시작은 lib/buddyRun.js(useBuddyRun) — 종전 로직 그대로. 읽어 주기를 멈춘 뒤 시작한다.
+  const generate = () => run.generate({ notes, before: stopReading });
 
   // ── 읽어 주기(Audio 하나 재사용) ──
   const clearGuard = () => { if (guardRef.current) { clearTimeout(guardRef.current); guardRef.current = null; } };
@@ -257,7 +175,7 @@ export default function BuddyPage() {
   const dropNote = (i) => { const d = removeNote(trader, today, i); setNotes(d.notes || []); };
 
   const agree = () => setConsentState(setConsent());
-  const revoke = () => { stopReading(); revokeConsent(); setConsentState(null); pollRef.current += 1; };
+  const revoke = () => { stopReading(); revokeConsent(); setConsentState(null); run.cancel(); };
 
   const phase = gen.state === "run" ? "think" : talking ? "speak" : "idle";
 
