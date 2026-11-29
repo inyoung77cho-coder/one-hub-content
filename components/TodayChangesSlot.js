@@ -101,17 +101,13 @@ export function buildSlotModel(r, operatingUk, names = {}) {
   };
 }
 
-function Basis({ market, date, now }) {
-  const t = basisLabel(market, date, now);
-  return t ? <span className="tcs-asof">{t}</span> : null;
-}
-
 // onBigRows(n): [S51] 하루 메시지 예산 — 첫 화면이 S50 큰 줄 수를 알아야 S51 을 띄울지 정한다.
 //   분해가 끝나야(성공·실패 모두) 부른다. 실패·슬롯 없음 = 0. 표시 동작은 바뀌지 않는다.
 export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
   const [res, setRes] = useState(null);       // { r, names } | null(로딩·실패)
   const [done, setDone] = useState(false);    // [S51] 분해 시도 완료 여부(예산 판정용)
   const [now, setNow] = useState(() => Date.now());
+  const [missOpen, setMissOpen] = useState(false); // 분해 못 한 것 펼침(사용자가 눌렀을 때만 — 그때만 높이가 늘어난다)
 
   useEffect(() => {
     let alive = true;
@@ -141,83 +137,98 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
   useEffect(() => { if (onBigRows) onBigRows(done ? bigCount : null); }, [done, bigCount, onBigRows]);
   if (!m) return null;
 
+  // [S50 높이 기준] 슬롯 전체 ≤ 자산군 세 줄 카드(최악: 큰 줄 2 + 작은 줄). 그래서
+  //   큰 줄 = 두 줄(이름·금액 / 기준일·%p·추가 조사 필요 또는 종목 목록), 설명 문장 없음.
+  //   시장·환율 = 금액은 따로(합치지 않음) 한 줄에 나란히 + 기준일 한 줄.
+  //   분해 못 한 것 = 제목 줄 오른쪽 요약 버튼(숨기지 않음) — 누르면 제목 아래에 이유 원문을 펼친다(그때만 길어짐).
+  const missN = m.missing.reduce((s, g) => s + g.targets.length, 0);
+  const minorBasis = ["spx", "kospi"].map((k) => basisLabel(k, m.asOf[k], now)).filter(Boolean).join(" · ");
   return (
     <section className="tcs" aria-label="오늘 달라진 것">
-      <div className="tcs-hd"><span className="tcs-tt">오늘 달라진 것</span><span className="tcs-ln" aria-hidden="true" /></div>
-
-      {m.big.map((b) => (
-        <Link key={b.key} href={b.href} className="tcs-big">
-          <span className="tcs-top">
-            <b className="tcs-name u-1line">{b.title}</b>
-            <span className={`tcs-amt ${b.amt < 0 ? "dn" : "up"}`}>{fmtMan(b.amt)}</span>
-          </span>
-          {b.type === "own" ? (
-            <span className="tcs-mm">시장·섹터로 설명되지 않는 움직임입니다<br /><b>{fmtPp(b.pp)}</b> · 추가 조사 필요 <Basis market={b.market} date={b.date} now={now} /></span>
-          ) : (
-            <span className="tcs-mm">영향받은 보유 <b>{b.members.length}종목</b> · {b.members.join(" · ")}<br /><Basis market={b.market} date={b.date} now={now} /></span>
-          )}
-        </Link>
-      ))}
-
-      {m.quiet && (
-        <div className="tcs-quiet" role="status">
-          <b>오늘은 내 종목 이야기가 없습니다</b>
-          <p>움직인 {fmtMan(m.total, "만원")} 중 환율과 시장이 {fmtMan(m.fxMarket, "만원")}입니다.<br />종목 고유·섹터 움직임은 기준({fmtMan(m.threshold, "만원").replace(/^\+/, "")}) 아래입니다.</p>
-        </div>
-      )}
-
-      <div className="tcs-minor">
-        {m.minor.map((x) => (
-          <div key={x.key} className="tcs-mr">
-            <span className="tcs-ml"><span aria-hidden="true">{x.icon} </span>{x.label}
-              <span className="tcs-mb">{x.markets.map((k) => basisLabel(k, m.asOf[k], now)).filter(Boolean).join(" · ")}</span>
-            </span>
-            <b>{fmtMan(x.amt)}</b>
-          </div>
-        ))}
-        <div className="tcs-cap">내가 할 일은 없습니다{m.big.length && !m.big.some((b) => b.type === "own") ? " · 고유 움직임은 기준 아래입니다" : ""}</div>
+      <div className="tcs-hd">
+        <span className="tcs-tt">오늘 달라진 것</span><span className="tcs-ln" aria-hidden="true" />
+        {missN > 0 && (
+          <button type="button" className="tcs-needs" aria-expanded={missOpen} aria-controls="tcs-nd" onClick={() => setMissOpen((v) => !v)}>
+            ⚠ {missN}종목 추가 조사 필요 <span aria-hidden="true">{missOpen ? "▴" : "▾"}</span>
+          </button>
+        )}
       </div>
-
-      {m.missing.length > 0 && (
-        <div className="tcs-needs">
+      {missN > 0 && missOpen && (
+        <div id="tcs-nd" className="tcs-nd">
           {m.missing.map((g) => (
-            <div key={g.reason} className="tcs-nd">
-              <b>⚠ {g.targets.slice(0, 4).join(" · ")}{g.targets.length > 4 ? ` 외 ${g.targets.length - 4}` : ""}</b>
-              <p>{g.reason} — 추가 조사 필요</p>
-            </div>
+            <p key={g.reason}><b>{g.targets.join(" · ")}</b><br />{g.reason}</p>
           ))}
         </div>
       )}
 
+      <div className="tcs-box">
+        {m.big.map((b) => {
+          const basis = basisLabel(b.market, b.date, now);
+          const sub = b.type === "own" ? `${fmtPp(b.pp)} · 추가 조사 필요` : `${b.members.length}종목 · ${b.members.join(" · ")}`;
+          return (
+            <Link key={b.key} href={b.href} className="tcs-big" aria-label={`${b.title} ${fmtMan(b.amt)}. ${basis || ""}. ${b.type === "own" ? `${fmtPp(b.pp)}, 시장·섹터로 설명되지 않는 움직임, 추가 조사 필요` : `영향받은 보유 ${sub}`}`}>
+              <span className="tcs-top">
+                <b className="tcs-name u-1line">{b.title}</b>
+                <span className={`tcs-amt ${b.amt < 0 ? "dn" : "up"}`}>{fmtMan(b.amt)}</span>
+              </span>
+              <span className="tcs-sub">{basis && <span className="tcs-asof">{basis}</span>}{sub}</span>
+            </Link>
+          );
+        })}
+
+        {m.quiet && (
+          <div className="tcs-quiet" role="status">
+            <b>오늘은 내 종목 이야기가 없습니다</b>
+            <p>움직인 {fmtMan(m.total, "만원")} 중 환율과 시장이 {fmtMan(m.fxMarket, "만원")}입니다.<br />종목 고유·섹터 움직임은 기준({fmtMan(m.threshold, "만원").replace(/^\+/, "")}) 아래입니다.</p>
+          </div>
+        )}
+
+        <div className="tcs-minor">
+          <div className="tcs-mr">
+            <span className="tcs-amts">
+              {m.minor.map((x) => (
+                <span key={x.key} className="tcs-mi"><span aria-hidden="true">{x.icon} </span>{x.label} <b>{fmtMan(x.amt)}</b></span>
+              ))}
+            </span>
+            <span className="tcs-todo">내가 할 일은 없습니다</span>
+          </div>
+          <div className="tcs-cap u-1line">{minorBasis}{m.big.length && !m.big.some((b) => b.type === "own") ? " · 고유 움직임은 기준 아래" : ""}</div>
+        </div>
+      </div>
+
       <style jsx>{`
-        .tcs { margin: 4px 0 12px; }
-        .tcs-hd { display: flex; align-items: center; gap: 9px; margin: 6px 0 8px; }
+        .tcs { margin: 2px 0 12px; }
+        .tcs-hd { display: flex; align-items: center; gap: 8px; margin: 0 0 5px; min-height: 18px; }
         .tcs-tt { font-size: var(--fs-2); font-weight: 900; color: var(--color-ink-2); white-space: nowrap; }
         .tcs-ln { flex: 1; height: 1px; background: var(--color-line); }
-        .tcs :global(.tcs-big) { display: block; background: var(--color-card); border: 1px solid var(--color-line); border-left: 3px solid var(--color-warning); border-radius: var(--radius-sm); padding: 11px 14px; margin-bottom: 8px; color: var(--color-ink); text-decoration: none; }
-        .tcs :global(.tcs-big:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+        .tcs-needs { flex-shrink: 0; font: inherit; font-size: var(--fs-1); font-weight: 800; color: var(--color-warning-ink); background: var(--color-warning-soft); border: none; border-radius: var(--radius-pill); padding: 1px 8px; white-space: nowrap; cursor: pointer; }
+        .tcs-needs:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+        .tcs-nd { background: var(--color-warning-soft); border-radius: var(--radius-sm); padding: 7px 12px; margin: 0 0 5px; }
+        .tcs-nd p { margin: 0; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.5; overflow-wrap: anywhere; }
+        .tcs-nd p + p { margin-top: 5px; }
+        .tcs-nd b { color: var(--color-warning-ink); font-weight: 800; }
+        .tcs-box { background: var(--color-card); border: 1px solid var(--color-line); border-radius: var(--radius-sm); overflow: hidden; }
+        .tcs :global(.tcs-big) { display: block; border-left: 3px solid var(--color-warning); padding: 5px 12px; color: var(--color-ink); text-decoration: none; }
+        .tcs :global(.tcs-big + .tcs-big) { border-top: 1px solid var(--color-line); }
+        .tcs :global(.tcs-big:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: -2px; }
         .tcs :global(.tcs-big:active) { background: var(--color-card-soft); }
-        .tcs-top { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2px; }
+        .tcs-top { display: flex; align-items: baseline; gap: 8px; line-height: 1.25; }
         .tcs-name { flex: 1; min-width: 0; font-size: var(--fs-3); font-weight: 800; }
-        .tcs-amt { font-size: var(--fs-5); font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .tcs-amt { font-size: var(--fs-4); font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
         .tcs-amt.dn { color: var(--color-danger); }
         .tcs-amt.up { color: var(--color-success-ink); }
-        .tcs-mm { display: block; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.5; overflow-wrap: anywhere; }
-        .tcs-mm b { color: var(--color-ink); font-weight: 700; }
-        .tcs :global(.tcs-asof) { display: inline-block; font-size: var(--fs-1); font-weight: 700; color: var(--color-ink-2); background: var(--color-card-soft); padding: 1px 6px; border-radius: 5px; margin-top: 2px; vertical-align: 1px; }
-        .tcs-quiet { background: var(--color-success-soft); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 8px; }
-        .tcs-quiet b { display: block; font-size: var(--fs-3); font-weight: 800; color: var(--color-ink); margin-bottom: 2px; }
-        .tcs-quiet p { margin: 0; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.55; font-variant-numeric: tabular-nums; }
-        .tcs-minor { background: var(--color-card-soft); border-radius: var(--radius-sm); padding: 9px 13px; margin-bottom: 8px; }
-        .tcs-mr { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: var(--fs-2); color: var(--color-ink-2); padding: 2px 0; }
-        .tcs-ml { min-width: 0; }
-        .tcs-mb { margin-left: 6px; font-size: var(--fs-1); color: var(--color-ink-2); }
-        .tcs-mr b { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--color-ink); white-space: nowrap; }
-        .tcs-cap { font-size: var(--fs-1); color: var(--color-ink-2); margin-top: 3px; line-height: 1.5; }
-        .tcs-needs { background: var(--color-warning-soft); border-radius: var(--radius-sm); padding: 9px 13px; margin-bottom: 8px; }
-        .tcs-nd + .tcs-nd { margin-top: 6px; }
-        .tcs-nd b { font-size: var(--fs-2); font-weight: 800; color: var(--color-warning-ink); overflow-wrap: anywhere; }
-        .tcs-nd p { margin: 2px 0 0; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.5; }
+        .tcs-sub { display: block; margin-top: 1px; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+        .tcs-asof { font-weight: 700; color: var(--color-ink); background: var(--color-card-soft); padding: 0 5px; border-radius: 4px; margin-right: 5px; }
+        .tcs-quiet { background: var(--color-success-soft); padding: 7px 12px; }
+        .tcs-quiet b { display: block; font-size: var(--fs-3); font-weight: 800; color: var(--color-ink); line-height: 1.3; }
+        .tcs-quiet p { margin: 1px 0 0; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.4; font-variant-numeric: tabular-nums; }
+        .tcs-minor { background: var(--color-card-soft); padding: 5px 12px; border-top: 1px solid var(--color-line); }
+        .tcs-box > .tcs-minor:first-child { border-top: none; }
+        .tcs-mr { display: flex; align-items: baseline; gap: 8px; line-height: 1.3; }
+        .tcs-amts { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 10px; font-size: var(--fs-2); color: var(--color-ink-2); }
+        .tcs-mi b { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--color-ink); white-space: nowrap; }
+        .tcs-todo { font-size: var(--fs-1); color: var(--color-ink-2); white-space: nowrap; }
+        .tcs-cap { font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.3; margin-top: 1px; }
       `}</style>
     </section>
   );
