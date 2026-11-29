@@ -15,6 +15,8 @@ export default function SyncStatus() {
   if (!err) return null;
   const msg = err === "offline"
     ? "지금 오프라인이라 이 기기에만 저장됐어요. 연결되면 다음 입력 때 자동으로 다시 보냅니다."
+    : err === "pending_pull" // [S58/자산] 서버 자료를 아직 못 받아 올리지 않고 보류 중
+    ? "아직 서버 자료를 받는 중이라 이 기기에만 저장했어요. 받아오면 합쳐서 올립니다."
     : "서버 저장에 실패했어요. 이 기기에만 저장됐고 다른 기기·주간 리포트엔 아직 반영되지 않았습니다.";
   return (
     <div className="sync-warn" role="status">

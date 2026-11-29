@@ -17,7 +17,7 @@ export default async function handler(req, res) {
       method: req.method,
       headers: { "Content-Type": "application/json", "X-API-Key": RE_KEY },
       body: req.method === "POST" ? JSON.stringify(req.body || {}) : undefined,
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(req.method === "GET" ? 10000 : 6000), // [S58/자산] 받아오기(GET)만 10초 — 느린 응답에서 첫 받아오기가 끊기지 않게. 저장(POST)은 그대로
     });
     const d = await r.json().catch(() => ({ ok: false }));
     return res.status(200).json(d && typeof d === "object" ? d : { ok: false });

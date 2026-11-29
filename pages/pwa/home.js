@@ -10,6 +10,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { getTrader, useTrader } from "../../lib/trader";
 import { getLedger } from "../../lib/ledger";
+import { retrySync, SYNC_EVENT } from "../../lib/syncManager"; // [S58/자산] [다시 시도]가 받아오기도 다시 · 받아오기 성공 시 다시 읽기
 import { recordSnapshot, getDelta, getHistory } from "../../lib/assetHistory"; // [S57-2] getHistory = 연결 안 될 때 '마지막 확인 값'
 import AppHeader from "../../components/AppHeader";
 import BottomNav from "../../components/BottomNav";
@@ -88,6 +89,7 @@ export default function HomeSimplePage() {
     const onChange = () => load();
     window.addEventListener("onehub-trader-change", onChange);
     window.addEventListener("onehub-assets-change", onChange);
+    window.addEventListener(SYNC_EVENT, onChange); // [S58/자산] 재시도로 ready 가 되면 '연결되지 않았습니다'를 바로 걷는다
     const id = setInterval(() => {
       if (document.visibilityState === "hidden") return;
       load();
@@ -97,6 +99,7 @@ export default function HomeSimplePage() {
     return () => {
       window.removeEventListener("onehub-trader-change", onChange);
       window.removeEventListener("onehub-assets-change", onChange);
+      window.removeEventListener(SYNC_EVENT, onChange);
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -169,7 +172,7 @@ export default function HomeSimplePage() {
             <div className="hm-empty">
               <div className="hm-ek">연결되지 않았습니다</div>
               {lastSnap && <div className="hm-elast">마지막 확인 {lastSnap.date} · {uk(lastSnap.operating ?? lastSnap.total)}</div>}
-              <button type="button" className="hm-retry" onClick={load}>다시 시도</button>
+              <button type="button" className="hm-retry" onClick={() => { retrySync(); load(); }}>다시 시도</button>
             </div>
           ) : (
             <div className="hm-empty">
