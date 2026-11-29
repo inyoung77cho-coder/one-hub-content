@@ -229,7 +229,7 @@ export default function HomeSimplePage() {
 
       {status === "ok" && <TodayChangesSlot trader={trader} operatingUk={opUk} onBigRows={setS50Big} onFacts={setSlotFacts} />}
       {/* [B1/버니] '오늘 달라진 것' 바로 아래(결정 5). 운영자가 아니면 아무것도 그리지 않는다. 숫자는 위 슬롯이 그린다. */}
-      {status === "ok" && <HomeBunny trader={trader} slot={slotFacts} operatingUk={opUk} />}
+      {(status === "ok" || status === "empty") && <HomeBunny trader={trader} slot={slotFacts} operatingUk={opUk} ledger={L} status={status} />}{/* [B2/버니] 자산이 없을 때(empty)도 — 대화 온보딩. 동기화 전에는 묻지 않는다 */}
       {/* [S51] 하루 메시지 예산 = S50 큰 줄 수 + S51 노출 수 ≤ 2(SLOT_MAX_BIG_ROWS). S50 이 끝나기 전·큰 줄 2개인 날엔 띄우지 않는다. */}
       {status === "ok" && s50Big != null && <EchoSlot trader={trader} ledger={L} budgetOk={s50Big + 1 <= SLOT_MAX_BIG_ROWS} />}
 

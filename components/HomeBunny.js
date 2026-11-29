@@ -24,6 +24,9 @@ import {
   readChatCount, bumpChatCount, CHAT_DAILY_LIMIT, CHAT_LIMIT_TEXT,
 } from "../lib/assetExplain";
 import { BUNNY_TEXT, quietLine, seenToday, markSeen, movementText, buildChatFacts, suggestChips } from "../lib/bunnyHome";
+import { getSyncState, SYNC_EVENT } from "../lib/syncManager"; // [B2/버니] 동기화 전에는 묻지 않는다(읽기만)
+import { parseAmountKo, fmtAmountKo } from "../lib/parseAmountKo"; // [B2/버니] 금액은 코드로만 읽는다
+import { OB_TEXT, onboardPlan, rangeCheck, saveOnboardValue, markOnboarded } from "../lib/bunnyOnboard"; // [B2/버니]
 
 const TEACHER_KEY = "onehub_tutor_teacher"; // S49 선생님 선택을 따른다(buddy.js 와 같은 키, 읽기만)
 const AUDIO_START_GUARD_MS = 15000;
@@ -43,7 +46,18 @@ function silentUrl() {
   return _silentUrl;
 }
 
-export default function HomeBunny({ trader, slot, operatingUk }) {
+// [B2/버니] ledger·status: 첫 화면 원장(무엇이 비었는지 = 무엇을 물을지) · 'ok' | 'empty'(자산 없음) 등.
+export default function HomeBunny({ trader, slot, operatingUk, ledger, status }) {
+  // ── [B2/버니] 대화 온보딩 상태 ──
+  const [syncSt, setSyncSt] = useState(null);
+  const [obStarted, setObStarted] = useState(false); // 한 번 시작하면 끝(닫기)까지 이 카드를 유지(저장 뒤 원장이 바뀌어도)
+  const [obOff, setObOff] = useState(false);         // [나중에]·[닫기] — 이 화면(메모리)에서만
+  useEffect(() => {
+    const read = () => { try { setSyncSt(getSyncState()); } catch { setSyncSt(null); } };
+    read();
+    window.addEventListener(SYNC_EVENT, read);
+    return () => window.removeEventListener(SYNC_EVENT, read);
+  }, []);
   const [isOp, setIsOp] = useState(null);
   const [consent, setConsent] = useState(null);
   const [first, setFirst] = useState(null);       // 오늘 처음 연 것인지(마운트 때 한 번 정한다)
@@ -166,6 +180,22 @@ export default function HomeBunny({ trader, slot, operatingUk }) {
 
   if (!isOp) return null; // 운영자 아님(또는 판정 전) — 아예 없음
 
+  // [B2/버니] 온보딩이 먼저 — 동의와 무관(서버로 아무것도 보내지 않는다: LLM 없음·금액은 기기 안 코드).
+  //   동기화 pending = 모른다 → 묻지 않고 '불러오는 중'만. offline = 모른다 → 묻지 않는다(종전 버니).
+  const plan = ledger && (status === "ok" || status === "empty") ? onboardPlan(ledger.breakdown) : null;
+  if (!obOff && (obStarted || (plan && plan.missing.length && syncSt === "ready"))) {
+    return <BunnyOnboard plan={plan} teacher={teacher} onStart={() => setObStarted(true)} onClose={() => { setObOff(true); setObStarted(false); }} />;
+  }
+  if (!obOff && plan && plan.missing.length && syncSt === "pending") {
+    return (
+      <section className="hb" aria-label="버니">
+        <div className="hb-row"><span className="hb-face" aria-hidden="true"><TutorBunny kind={teacher} phase="think" size={34} /></span><p className="hb-t">{OB_TEXT.pending}</p></div>
+        <style jsx>{STYLE}</style>
+      </section>
+    );
+  }
+  if (status !== "ok") return null; // 자산이 없는 화면에서 온보딩이 아니면 버니 한마디는 없다(말할 숫자가 없다)
+
   if (!consent) {
     return (
       <section className="hb hb-consent" aria-label="버니">
@@ -232,6 +262,124 @@ export default function HomeBunny({ trader, slot, operatingUk }) {
   );
 }
 
+// ── [B2/버니] 대화로 온보딩 — 한 번에 하나 · 확인 후 저장 · 건너뛰기 · 위저드 공존 · LLM 없음 ──────────────
+//   대화 말풍선은 이 컴포넌트 메모리에만. 저장은 lib/bunnyOnboard.saveOnboardValue(추정치 층 한 필드)뿐.
+//   건너뛰기 = SKIP_RE(모르겠어요·건너뛸게요·없어요…) 또는 [모르겠어요] · 되묻기 = 단위 없음·못 읽음·범위 밖(아래 submit).
+function BunnyOnboard({ plan, teacher, onStart, onClose }) {
+  // 시작할 때의 계획을 고정한다(저장 뒤 원장이 다시 읽혀도 질문 순서가 바뀌지 않게).
+  const [p0] = useState(plan || { have: [], missing: [], etfMissing: false });
+  const fresh = !p0.have.length;              // 아무것도 없음 = 처음부터
+  const [phase, setPhase] = useState(fresh ? "intro" : "resume"); // intro | resume | ask | confirm | done
+  const [idx, setIdx] = useState(0);
+  const [pending, setPending] = useState(null); // { won, uk } — 확인 전(★저장하지 않음)
+  const [msgs, setMsgs] = useState([]);
+  const [input, setInput] = useState("");
+  const [saved, setSaved] = useState(0);
+  const [limitHit] = useState(() => readChatCount() >= CHAT_DAILY_LIMIT); // B1 과 같은 카운터 — 온보딩은 LLM 을 안 쓰므로 막지 않고 위저드만 권한다
+  useEffect(() => { onStart(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const step = p0.missing[idx];
+  const say = (...xs) => setMsgs((m) => [...m, ...xs.map((t) => ({ who: "bunny", text: t }))]);
+  const me = (t) => setMsgs((m) => [...m, { who: "me", text: t }]);
+  const begin = () => { setPhase("ask"); say(p0.missing[0].ask); };
+  const next = (savedNow) => {
+    const n = idx + 1;
+    if (n < p0.missing.length) { setIdx(n); setPhase("ask"); say(p0.missing[n].ask); return; }
+    const total = saved + (savedNow ? 1 : 0);
+    if (total > 0) markOnboarded(); // ★하나라도 저장했을 때만
+    setPhase("done");
+    say(total > 0 ? OB_TEXT.doneSaved : OB_TEXT.doneNone);
+  };
+  const skip = (t) => { if (t) me(t); say(OB_TEXT.skip); next(false); };
+  const submit = (t0) => {
+    const t = String(t0 || "").trim();
+    if (!t) return;
+    setInput("");
+    me(t);
+    const r = parseAmountKo(t);
+    if (!r.ok) {
+      if (r.reason === "skip") { say(OB_TEXT.skip); next(false); return; }
+      say(r.reason === "no_unit" ? OB_TEXT.noUnit : OB_TEXT.unparsed);
+      return;
+    }
+    const rc = rangeCheck(r.uk);
+    if (rc === "too_big") { say(OB_TEXT.tooBig(fmtAmountKo(r.won))); return; }   // 보정하지 않고 되묻는다
+    if (rc === "too_small") { say(OB_TEXT.tooSmall(fmtAmountKo(r.won))); return; }
+    setPending(r); setPhase("confirm");
+    say(OB_TEXT.confirm(fmtAmountKo(r.won)));                                       // 템플릿 — LLM 없음
+  };
+  const yes = () => {
+    if (!pending || !step) return;
+    me("네");
+    const ok = saveOnboardValue(step.key, pending.uk);                              // ★[네] 뒤에만 저장
+    setPending(null);
+    if (!ok) { say("저장하지 못했어요. 직접 입력으로 넣어 주시겠어요?"); setPhase("ask"); return; }
+    setSaved((n) => n + 1);
+    if (step.key === "realestate") say(OB_TEXT.realestateNote);
+    next(true);
+  };
+  const fix = () => { me("고칠게요"); setPending(null); setPhase("ask"); say(OB_TEXT.fix); };
+  const haveTxt = p0.have.map((h) => `${h.label} ${fmtAmountKo(Math.round(h.uk * 1e8))}`).join(", ");
+  const missTxt = p0.missing.map((s) => s.label).join("·");
+  return (
+    <section className="hb open ob" aria-label="버니 — 처음 설정">
+      <div className="hb-open">
+        <div className="hb-hd">
+          <span className="hb-face" aria-hidden="true"><TutorBunny kind={teacher} phase="idle" size={34} /></span>
+          <b className="hb-name">버니</b>
+          <span className="hb-cnt">처음 설정</span>
+          <button type="button" className="hb-b" onClick={onClose}>{phase === "done" ? "닫기" : "나중에"}</button>
+        </div>
+        {phase === "intro" && (<>
+          <p className="hb-bub bunny">{OB_TEXT.hello}</p>
+          <p className="hb-bub bunny">{OB_TEXT.connect}</p>
+          <div className="hb-chips">
+            <Link href="/pwa/connect" className="hb-chip">계좌 연결</Link>
+            <button type="button" className="hb-chip" onClick={begin}>금액으로 할게요</button>
+            <Link href="/pwa/onboarding" className="hb-chip">직접 입력할게요</Link>
+          </div>
+        </>)}
+        {phase === "resume" && (<>
+          <p className="hb-bub bunny">{OB_TEXT.resumeHave(haveTxt)} {OB_TEXT.resumeAsk(missTxt)}</p>
+          <div className="hb-chips">
+            <button type="button" className="hb-chip" onClick={begin}>네</button>
+            <button type="button" className="hb-chip" onClick={onClose}>나중에</button>
+            <Link href="/pwa/onboarding" className="hb-chip">직접 입력할게요</Link>
+          </div>
+        </>)}
+        {(phase === "intro" || phase === "resume") && p0.etfMissing && (
+          <p className="hb-bub bunny">{OB_TEXT.etf} <Link href="/pwa/etf" className="hb-link">ETF 화면 ›</Link></p>
+        )}
+        {(phase === "intro" || phase === "resume") && limitHit && (
+          <p className="hb-bub bunny">{OB_TEXT.limit} <Link href="/pwa/onboarding" className="hb-link">직접 입력 ›</Link></p>
+        )}
+        <div className="hb-msgs" aria-live="polite">
+          {msgs.map((m, i) => <p key={i} className={`hb-bub ${m.who}`}>{m.text}</p>)}
+        </div>
+        {phase === "confirm" && (
+          <div className="hb-chips">
+            <button type="button" className="hb-chip" onClick={yes}>네</button>
+            <button type="button" className="hb-chip" onClick={fix}>고칠게요</button>
+          </div>
+        )}
+        {phase === "ask" && (<>
+          <form className="hb-in" onSubmit={(e) => { e.preventDefault(); submit(input); }}>
+            <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="예: 1억 7천" maxLength={60} aria-label={step ? step.ask : "금액"} />
+            <button type="submit" className="hb-b pri" disabled={!input.trim()}>보내기</button>
+          </form>
+          <div className="hb-chips">
+            <button type="button" className="hb-chip" onClick={() => skip("모르겠어요")}>모르겠어요</button>
+            <Link href="/pwa/onboarding" className="hb-chip">직접 입력할게요</Link>
+          </div>
+        </>)}
+        {phase === "done" && p0.etfMissing && (
+          <p className="hb-bub bunny">{OB_TEXT.etf} <Link href="/pwa/etf" className="hb-link">ETF 화면 ›</Link></p>
+        )}
+      </div>
+      <style jsx>{STYLE}</style>
+    </section>
+  );
+}
+
 const STYLE = css`
   .hb { margin: 0 0 12px; background: var(--color-card); border: 1px solid var(--ob); border-radius: var(--radius-sm); padding: 6px 10px; color: var(--color-ink); }
   .hb.gray { border-color: var(--color-line); background: var(--color-card-soft); }
@@ -257,6 +405,7 @@ const STYLE = css`
   .hb-chips { display: flex; flex-wrap: wrap; gap: 5px; }
   .hb-chip { font: inherit; font-size: var(--fs-1); font-weight: 700; padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--ob); background: var(--ob-soft); color: var(--ob-ink); cursor: pointer; }
   .hb-chip:disabled { opacity: 0.5; }
+  .hb :global(a.hb-chip) { text-decoration: none; display: inline-block; } /* [B2/버니] 링크 칩(계좌 연결·직접 입력) */
   .hb-msgs { display: flex; flex-direction: column; gap: 5px; }
   .hb-bub { margin: 0; max-width: 88%; padding: 6px 10px; border-radius: 12px; font-size: var(--fs-2); line-height: 1.45; overflow-wrap: anywhere; }
   .hb-bub.bunny { align-self: flex-start; background: var(--ob-soft); color: var(--ob-ink); }
