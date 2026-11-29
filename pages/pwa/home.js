@@ -17,6 +17,7 @@ import LastUpdated from "../../components/LastUpdated";
 import { logInterest } from "../../lib/interestLog"; // [S48-2] 자산군 줄 탭(tap 1) — 화면 변화 없음
 import TodayChangesSlot, { SLOT_MAX_BIG_ROWS } from "../../components/TodayChangesSlot"; // [S50] 오늘 달라진 것(분해 표시만)
 import EchoSlot from "../../components/EchoSlot"; // [S51] 요즘 안 보신 것(반향실 안전장치)
+import HomeBunny from "../../components/HomeBunny"; // [B1/버니] S50 아래 버니(운영자만) — S54 문장은 슬롯에서 여기로 옮겼다
 import { getWeeklyExpand, onRecheck, EXPAND_NOTE } from "../../lib/personalize"; // [S55-B] 접힌 줄 하나 펼치기(주 1회·14일 잠금)
 
 const uk = (v) => (v == null || !Number.isFinite(Number(v)) ? "—" : `${Number(v).toFixed(2)}억`);
@@ -61,6 +62,7 @@ export default function HomeSimplePage() {
   const hasData = useRef(false);
   const [s50Big, setS50Big] = useState(null); // [S51] S50 큰 줄 수(분해 완료 전 null)
   const [prefTick, setPrefTick] = useState(0); // [S55] 성향 설정이 바뀌면 다시 판정
+  const [slotFacts, setSlotFacts] = useState(undefined); // [B1/버니] S50 슬롯이 올려준 { model, facts54, now } | null(실패) | undefined(계산 중)
   const [expandKey, setExpandKey] = useState(null); // [S55-B] 펼칠 접힌 줄(연금|현금|null). null = 종전(전부 접힘)
 
   const load = useCallback(() => {
@@ -225,7 +227,9 @@ export default function HomeSimplePage() {
         ))}
       </nav>
 
-      {status === "ok" && <TodayChangesSlot trader={trader} operatingUk={opUk} onBigRows={setS50Big} />}
+      {status === "ok" && <TodayChangesSlot trader={trader} operatingUk={opUk} onBigRows={setS50Big} onFacts={setSlotFacts} />}
+      {/* [B1/버니] '오늘 달라진 것' 바로 아래(결정 5). 운영자가 아니면 아무것도 그리지 않는다. 숫자는 위 슬롯이 그린다. */}
+      {status === "ok" && <HomeBunny trader={trader} slot={slotFacts} operatingUk={opUk} />}
       {/* [S51] 하루 메시지 예산 = S50 큰 줄 수 + S51 노출 수 ≤ 2(SLOT_MAX_BIG_ROWS). S50 이 끝나기 전·큰 줄 2개인 날엔 띄우지 않는다. */}
       {status === "ok" && s50Big != null && <EchoSlot trader={trader} ledger={L} budgetOk={s50Big + 1 <= SLOT_MAX_BIG_ROWS} />}
 

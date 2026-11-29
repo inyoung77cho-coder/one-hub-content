@@ -1,0 +1,270 @@
+// [B1/버니] 첫 화면 버니 — "오늘 달라진 것"(S50) 바로 아래. 운영자 계정에서만 보인다(구독자 공개 안 함).
+//   한마디:
+//     큰 줄 있는 날 = S54 문장(슬롯에서 옮겨 왔다 — 슬롯은 이제 숫자만 그린다). 호출은 여기 한 곳, 하루 1회(requestExplainOnce).
+//       ★캐시된 문장도 표시할 때마다 지금 숫자(사실표)로 다시 검증한다 — 장중에 숫자가 바뀌어 안 맞으면 숨긴다.
+//     큰 줄 없는 날 = 규칙 템플릿(lib/bunnyHome.quietLine) — LLM 을 부르지 않는다.
+//     실패·버림·미완 = 버니 칸만 비우고 [다시]. 위의 숫자(슬롯·자산군)는 그대로. 가짜 문장을 만들지 않는다.
+//       [다시] = 분해를 다시 돌리고 오늘 캐시를 다시 검증한다. 같은 날 설명 LLM 을 두 번 부르지 않는다(하루 1회 유지).
+//   하루 한 번: 그날(KST) 처음 열 때만 한마디. 두 번째부터는 회색 접힘 + 정해진 문구.
+//   동의: /pwa/buddy 의 동의 상태(lib/buddyStore getConsent)를 그대로 쓴다. 동의 전에는 한 줄 안내만 — 버니 서버 호출 없음.
+//   대화: /api/ops/buddy/chat(research:false) · 답은 validateChat 후검증(걸리면 정해진 문장) · 하루 20회(별도 키).
+//     ★대화 본문은 이 컴포넌트 메모리에만 — localStorage·서버·콘솔에 남기지 않는다.
+//   읽어 주기: 탭 안에서 Audio 요소 하나를 만들고 이후 src 만 바꾼다(iOS). 자동 재생 없음.
+//   음성 입력·온보딩 대화는 없다(B2).
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import css from "styled-jsx/css";
+import TutorBunny from "./TutorBunny";
+import { getIsOperator } from "../lib/isOperator";
+import { getConsent } from "../lib/buddyStore";
+import { loadFacts } from "../lib/buddyFacts";
+import {
+  readExplainCache, requestExplainOnce, validateExplain,
+  validateChat, chatReplyFor, CHAT_REPLY_ADVICE, CHAT_ADVICE_Q,
+  readChatCount, bumpChatCount, CHAT_DAILY_LIMIT, CHAT_LIMIT_TEXT,
+} from "../lib/assetExplain";
+import { BUNNY_TEXT, quietLine, seenToday, markSeen, movementText, buildChatFacts, suggestChips } from "../lib/bunnyHome";
+
+const TEACHER_KEY = "onehub_tutor_teacher"; // S49 선생님 선택을 따른다(buddy.js 와 같은 키, 읽기만)
+const AUDIO_START_GUARD_MS = 15000;
+
+// 무음 wav(탭 안에서 재생 권한을 얻는 용도) — buddy.js 와 같은 방식
+let _silentUrl = null;
+function silentUrl() {
+  if (_silentUrl) return _silentUrl;
+  const n = 800, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  w(36, "data"); v.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+  _silentUrl = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+  return _silentUrl;
+}
+
+export default function HomeBunny({ trader, slot, operatingUk }) {
+  const [isOp, setIsOp] = useState(null);
+  const [consent, setConsent] = useState(null);
+  const [first, setFirst] = useState(null);       // 오늘 처음 연 것인지(마운트 때 한 번 정한다)
+  const [teacher, setTeacher] = useState("boy");
+  const [line, setLine] = useState({ kind: "wait", text: "" }); // wait | s54 | quiet | failed | hidden
+  const [retry, setRetry] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [msgs, setMsgs] = useState([]);           // ★메모리에만: [{ who: "me"|"bunny", text, retryQ? }]
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [count, setCount] = useState(0);
+  const [talking, setTalking] = useState(false);
+  const [audioErr, setAudioErr] = useState(false);
+  const factsRef = useRef(null);                  // 펼친 동안 쓰는 buddyFacts(메모리)
+  const audioRef = useRef(null);
+  const guardRef = useRef(null);
+
+  useEffect(() => {
+    let alive = true;
+    getIsOperator().then((v) => { if (alive) setIsOp(!!v); }).catch(() => { if (alive) setIsOp(false); });
+    setConsent(getConsent());
+    setFirst(!seenToday());
+    setCount(readChatCount());
+    try { const t = localStorage.getItem(TEACHER_KEY); if (t === "boy" || t === "girl") setTeacher(t); } catch {}
+    return () => { alive = false; };
+  }, []);
+
+  // ── 한마디 ──
+  const model = slot ? slot.model : null;
+  const facts54 = slot ? slot.facts54 : null;
+  const slotKey = slot === undefined ? "u" : slot === null ? "n" : `${facts54 ? facts54.text : ""}|${model?.quiet ? quietLine(model) : ""}`;
+  useEffect(() => {
+    if (!isOp || !consent || first == null) return;
+    let alive = true;
+    if (slot === undefined) { setLine({ kind: "wait", text: "" }); return () => { alive = false; }; }
+    if (slot === null) { setLine({ kind: "failed", text: "" }); return () => { alive = false; }; }
+    if (!facts54) {
+      const q = quietLine(model);
+      setLine(q ? { kind: "quiet", text: q } : { kind: "failed", text: "" }); // 규칙 템플릿 — LLM 없음
+      return () => { alive = false; };
+    }
+    (async () => {
+      // 오늘 캐시가 있으면 그것만(호출 없음). 없으면 '오늘 처음 연 화면'에서만 하루 1회 요청한다.
+      let c = readExplainCache();
+      if (!c && first) { setLine({ kind: "wait", text: "" }); c = await requestExplainOnce(facts54); }
+      if (!alive) return;
+      if (!c || c.status !== "ok") { setLine({ kind: "failed", text: "" }); return; }
+      const v = validateExplain(c.text, facts54); // ★표시할 때마다 지금 숫자로 다시 검증
+      setLine(v.ok ? { kind: "s54", text: v.text } : { kind: "hidden", text: "" });
+    })().catch(() => { if (alive) setLine({ kind: "failed", text: "" }); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOp, consent, first, slotKey, retry]);
+
+  // 그날 한마디를 실제로 보여줬을 때만 '봤다'로 적는다(실패한 날은 다음 진입 때 다시 시도할 수 있게).
+  useEffect(() => { if (first && (line.kind === "s54" || line.kind === "quiet")) markSeen(); }, [first, line.kind]);
+
+  const again = () => {
+    try { window.dispatchEvent(new Event("onehub-assets-change")); } catch {} // 분해·원장 다시(숫자 쪽 갱신)
+    setRetry((n) => n + 1);
+  };
+
+  // ── 읽어 주기(Audio 하나 재사용 · 탭 안에서만) ──
+  const clearGuard = () => { if (guardRef.current) { clearTimeout(guardRef.current); guardRef.current = null; } };
+  const stopReading = () => { clearGuard(); setTalking(false); const a = audioRef.current; if (a) { try { a.pause(); } catch {} } };
+  const ensureAudio = () => {
+    if (audioRef.current) return audioRef.current;
+    const a = new Audio(); // ★이 컴포넌트에서 Audio 를 만드는 곳은 여기 한 곳(처음 탭 때 한 번)
+    a.preload = "auto";
+    a.addEventListener("playing", () => { clearGuard(); setTalking(true); });
+    a.addEventListener("pause", () => setTalking(false));
+    a.addEventListener("ended", () => setTalking(false));
+    a.addEventListener("error", () => { if (a.src && !a.src.startsWith("blob:")) { setAudioErr(true); stopReading(); } });
+    audioRef.current = a;
+    return a;
+  };
+  const readAloud = (text) => { // 반드시 탭 핸들러 안에서
+    if (!text) return;
+    const a = ensureAudio();
+    try { a.src = silentUrl(); const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch {}
+    setAudioErr(false);
+    setTimeout(() => {
+      clearGuard();
+      guardRef.current = setTimeout(() => { setAudioErr(true); stopReading(); }, AUDIO_START_GUARD_MS);
+      a.src = `/api/english/speak?text=${encodeURIComponent(text)}&language=ko`;
+      const p = a.play();
+      if (p && p.catch) p.catch((e) => { if (e && e.name === "AbortError") return; setAudioErr(true); stopReading(); });
+    }, 150);
+  };
+  useEffect(() => () => { clearGuard(); try { audioRef.current?.pause(); } catch {} }, []);
+
+  // ── 대화 ──
+  const send = useCallback(async (q0) => {
+    const q = String(q0 || "").trim().slice(0, 600);
+    if (!q || busy) return;
+    setInput("");
+    const history = msgs.slice(-10).map((m) => ({ role: m.who === "me" ? "me" : "buddy", text: m.text }));
+    const push = (...xs) => setMsgs((cur) => [...cur.filter((m) => !m.retryQ), ...xs]);
+    if (CHAT_ADVICE_Q.test(q)) { push({ who: "me", text: q }, { who: "bunny", text: CHAT_REPLY_ADVICE, fixed: true }); return; } // 호출 없음
+    if (readChatCount() >= CHAT_DAILY_LIMIT) { setCount(readChatCount()); push({ who: "me", text: q }, { who: "bunny", text: CHAT_LIMIT_TEXT, fixed: true }); return; }
+    push({ who: "me", text: q });
+    setBusy(true);
+    try {
+      if (!factsRef.current) factsRef.current = (await loadFacts(trader)).facts;
+      const movement = movementText(model, operatingUk, facts54);
+      const chatFacts = buildChatFacts(movement, factsRef.current, facts54);
+      setCount(bumpChatCount());
+      const r = await fetch("/api/ops/buddy/chat", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ facts: factsRef.current, topic: { title: "오늘 자산 움직임 사실표", fact: movement.slice(0, 800) }, history, question: q, research: false }),
+      });
+      const d = r.ok ? await r.json().catch(() => null) : null;
+      if (!d || typeof d.answer !== "string") { setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q }]); return; }
+      const v = validateChat(d.answer, chatFacts); // ★후검증 — 걸리면 정해진 문장(버린 답은 어디에도 남기지 않는다)
+      setMsgs((cur) => [...cur, v.ok ? { who: "bunny", text: v.text } : { who: "bunny", text: chatReplyFor(v.reason), fixed: true }]);
+    } catch {
+      setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q }]);
+    } finally { setBusy(false); }
+  }, [busy, msgs, trader, model, operatingUk, facts54]);
+
+  if (!isOp) return null; // 운영자 아님(또는 판정 전) — 아예 없음
+
+  if (!consent) {
+    return (
+      <section className="hb hb-consent" aria-label="버니">
+        <span className="hb-face" aria-hidden="true"><TutorBunny kind={teacher} phase="idle" size={34} /></span>
+        <p className="hb-t">{BUNNY_TEXT.consent} <Link href="/pwa/buddy" className="hb-link">동의하러 가기 ›</Link></p>
+        <style jsx>{STYLE}</style>
+      </section>
+    );
+  }
+
+  const quietDay = first === false; // 오늘 두 번째 진입 — 회색 접힘
+  const shown = line.kind === "s54" || line.kind === "quiet" ? line.text : "";
+  const lastBunny = [...msgs].reverse().find((m) => m.who === "bunny");
+  const phase = busy || line.kind === "wait" ? "think" : talking ? "speak" : "idle";
+
+  return (
+    <section className={`hb${quietDay && !open ? " gray" : ""}${open ? " open" : ""}`} aria-label="버니">
+      {!open ? (
+        <div className="hb-row">
+          <span className="hb-face" aria-hidden="true"><TutorBunny kind={teacher} phase={phase} size={34} /></span>
+          <p className="hb-t clamp" aria-live="polite">
+            {quietDay ? BUNNY_TEXT.secondVisit
+              : shown || (line.kind === "wait" ? "" : line.kind === "hidden" ? BUNNY_TEXT.hidden : BUNNY_TEXT.failed)}
+          </p>
+          <span className="hb-btns">
+            <button type="button" className="hb-b pri" onClick={() => setOpen(true)}>말 걸기</button>
+            {!quietDay && shown && <button type="button" className="hb-b" onClick={() => readAloud(shown)} aria-label="한마디 읽어 주기">🔊 읽기</button>}
+            {!quietDay && (line.kind === "failed" || line.kind === "hidden") && <button type="button" className="hb-b" onClick={again}>다시</button>}
+          </span>
+        </div>
+      ) : (
+        <div className="hb-open">
+          <div className="hb-hd">
+            <span className="hb-face" aria-hidden="true"><TutorBunny kind={teacher} phase={phase} size={34} /></span>
+            <b className="hb-name">버니</b>
+            <span className="hb-cnt">오늘 대화 {count}/{CHAT_DAILY_LIMIT}</span>
+            <button type="button" className="hb-b" onClick={() => setOpen(false)}>접기</button>
+          </div>
+          {shown && <p className="hb-bub bunny">{shown}</p>}
+          <div className="hb-chips">
+            {suggestChips(model).map((c) => (
+              <button key={c} type="button" className="hb-chip" disabled={busy} onClick={() => send(c)}>{c}</button>
+            ))}
+          </div>
+          <div className="hb-msgs" aria-live="polite">
+            {msgs.map((m, i) => (
+              <p key={i} className={`hb-bub ${m.who}${m.fixed ? " fixed" : ""}`}>
+                {m.text}
+                {m.retryQ && <button type="button" className="hb-b in" onClick={() => send(m.retryQ)}>다시</button>}
+              </p>
+            ))}
+            {busy && <p className="hb-bub bunny wait">…</p>}
+          </div>
+          <form className="hb-in" onSubmit={(e) => { e.preventDefault(); send(input); }}>
+            <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="버니에게 물어보기" maxLength={600} aria-label="버니에게 물어보기" />
+            <button type="submit" className="hb-b pri" disabled={busy || !input.trim()}>보내기</button>
+            <button type="button" className="hb-b" disabled={!lastBunny && !shown} onClick={() => readAloud(lastBunny ? lastBunny.text : shown)} aria-label="마지막 답 읽어 주기">🔊</button>
+          </form>
+          {audioErr && <p className="hb-err">읽어 주기를 시작하지 못했어요.</p>}
+        </div>
+      )}
+      <style jsx>{STYLE}</style>
+    </section>
+  );
+}
+
+const STYLE = css`
+  .hb { margin: 0 0 12px; background: var(--color-card); border: 1px solid var(--ob); border-radius: var(--radius-sm); padding: 6px 10px; color: var(--color-ink); }
+  .hb.gray { border-color: var(--color-line); background: var(--color-card-soft); }
+  .hb.gray .hb-t { color: var(--color-ink-3); }
+  .hb-row { display: flex; align-items: center; gap: 8px; }
+  .hb-face { flex-shrink: 0; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; }
+  .hb-t { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-2); line-height: 1.4; color: var(--ob-ink); overflow-wrap: anywhere; }
+  .hb-t.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .hb-consent { display: flex; align-items: center; gap: 8px; }
+  .hb :global(.hb-link) { color: var(--ob); font-weight: 800; text-decoration: none; white-space: nowrap; }
+  .hb-btns { flex-shrink: 0; display: flex; flex-direction: column; gap: 3px; }
+  .hb-b { font: inherit; font-size: var(--fs-1); font-weight: 800; line-height: 1.2; padding: 3px 9px; border-radius: var(--radius-pill); border: 1px solid var(--ob); background: var(--color-card); color: var(--ob-ink); cursor: pointer; white-space: nowrap; }
+  .hb-b.pri { background: var(--ob); border-color: var(--ob); color: var(--color-on-primary, #fff); }
+  .hb-b:disabled { opacity: 0.5; cursor: default; }
+  .hb-b:focus-visible, .hb-chip:focus-visible { outline: 2px solid var(--ob); outline-offset: 1px; }
+  .hb.gray .hb-b { border-color: var(--color-line); color: var(--color-ink-2); background: var(--color-card); }
+  .hb.gray .hb-b.pri { background: var(--color-ink-3); border-color: var(--color-ink-3); color: var(--color-card); }
+  .hb-b.in { margin-left: 6px; }
+  .hb-open { display: flex; flex-direction: column; gap: 6px; }
+  .hb-hd { display: flex; align-items: center; gap: 8px; }
+  .hb-name { font-size: var(--fs-3); color: var(--ob-ink); }
+  .hb-cnt { margin-left: auto; font-size: var(--fs-1); color: var(--color-ink-3); font-variant-numeric: tabular-nums; }
+  .hb-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .hb-chip { font: inherit; font-size: var(--fs-1); font-weight: 700; padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--ob); background: var(--ob-soft); color: var(--ob-ink); cursor: pointer; }
+  .hb-chip:disabled { opacity: 0.5; }
+  .hb-msgs { display: flex; flex-direction: column; gap: 5px; }
+  .hb-bub { margin: 0; max-width: 88%; padding: 6px 10px; border-radius: 12px; font-size: var(--fs-2); line-height: 1.45; overflow-wrap: anywhere; }
+  .hb-bub.bunny { align-self: flex-start; background: var(--ob-soft); color: var(--ob-ink); }
+  .hb-bub.bunny.fixed { border: 1px dashed var(--ob); }
+  .hb-bub.me { align-self: flex-end; background: var(--color-card-soft); color: var(--color-ink); }
+  .hb-bub.wait { color: var(--color-ink-3); }
+  .hb-in { display: flex; gap: 5px; align-items: center; }
+  .hb-in input { flex: 1; min-width: 0; font: inherit; font-size: var(--fs-3); padding: 6px 10px; border: 1px solid var(--color-line); border-radius: var(--radius-pill); background: var(--color-card); color: var(--color-ink); }
+  .hb-in input:focus-visible { outline: 2px solid var(--ob); outline-offset: 0; }
+  .hb-err { margin: 0; font-size: var(--fs-1); color: var(--color-warning-ink); }
+`;

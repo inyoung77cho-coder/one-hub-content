@@ -13,8 +13,7 @@ import Link from "next/link";
 import { getDailyDecomposition } from "../lib/decompose";
 import { fetchLiveEtfKrw } from "../lib/etfLive";
 import { getAllStockPositions } from "../lib/allHoldings";
-import { getIsOperator } from "../lib/isOperator"; // [S54/자산설명] 운영자만(S54-A)
-import { buildExplainFacts, validateExplain, readExplainCache, requestExplainOnce } from "../lib/assetExplain"; // [S54/자산설명] 사실표→문장(후검증)
+import { buildExplainFacts } from "../lib/assetExplain"; // [S54/자산설명] 사실표만(문장 호출·표시는 [B1/버니] HomeBunny 로 이동)
 import { tieBreak, targetScore, getWeeklyScores, onRecheck } from "../lib/personalize"; // [S55-A] 금액이 비슷할 때만 관심 높은 쪽이 위
 
 // [S50] 표시 기준 — 운용자산 대비 비율. 상수 한 곳에만 둔다.
@@ -110,7 +109,8 @@ export function buildSlotModel(r, operatingUk, names = {}, interest = null) {
 
 // onBigRows(n): [S51] 하루 메시지 예산 — 첫 화면이 S50 큰 줄 수를 알아야 S51 을 띄울지 정한다.
 //   분해가 끝나야(성공·실패 모두) 부른다. 실패·슬롯 없음 = 0. 표시 동작은 바뀌지 않는다.
-export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
+// onFacts(x): [B1/버니] 분해가 끝나면 { model, facts54, now } · 실패/슬롯 없음 null · 계산 중 undefined. 버니가 한마디·재검증에 쓴다.
+export default function TodayChangesSlot({ trader, operatingUk, onBigRows, onFacts }) {
   const [res, setRes] = useState(null);       // { r, names } | null(로딩·실패)
   const [done, setDone] = useState(false);    // [S51] 분해 시도 완료 여부(예산 판정용)
   const [now, setNow] = useState(() => Date.now());
@@ -148,10 +148,9 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
   }, [trader]);
   const m = res ? buildSlotModel(res.r, operatingUk, res.names, interest) : null;
   const bigCount = m ? m.big.length : 0;
-  // [S54/자산설명] 운영자에게만, 고유·섹터 큰 줄이 있는 날에만, 하루 1회 — 사실표를 문장으로(후검증 통과분만).
-  //   기존 표시는 그대로 두고 문장을 '덧붙인다'. 문장이 없어도(버림·실패·대기) 화면은 완전하다.
-  //   캐시된 문장도 표시할 때마다 지금 숫자로 다시 검증한다(장중에 숫자가 바뀌면 숨긴다).
-  const [say, setSay] = useState(null);
+  // [S54/자산설명 → B1/버니] 사실표는 여기서 만들고(분해 결과를 가진 곳이 여기뿐) 문장은 그리지 않는다 — 숫자만.
+//   문장 호출(하루 1회)·캐시 문장 재검증은 components/HomeBunny.js 한 곳으로 옮겼다(같은 말이 두 번 나오지 않게).
+//   onFacts({ model, facts54, now }) 로 위로 올린다. model = 이 슬롯이 그린 표시 모델(기준일 라벨 포함) · facts54 = 큰 줄 있는 날의 S54 사실표.
   const factsText = m && m.big.length && Number(operatingUk) > 0 ? (() => {
     const withBasis = { ...m,
       big: m.big.map((b) => ({ ...b, basis: basisLabel(b.market, b.date, now) })),
@@ -159,20 +158,13 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
     return buildExplainFacts(withBasis, operatingUk);
   })() : null;
   const factsKey = factsText ? factsText.text : "";
+  const modelKey = m ? JSON.stringify([m.total, m.quiet, m.big.map((b) => [b.key, b.amt]), m.minor.map((x) => [x.key, x.amt])]) : "";
   useEffect(() => {
-    let alive = true;
-    setSay(null);
-    if (!factsText) return () => { alive = false; };
-    getIsOperator().then(async (isOp) => {
-      if (!isOp || !alive) return;
-      const c = readExplainCache() || await requestExplainOnce(factsText);
-      if (!alive || !c || c.status !== "ok") return;
-      const v = validateExplain(c.text, factsText);
-      if (v.ok) setSay(v.text);
-    }).catch(() => {});
-    return () => { alive = false; };
+    if (!onFacts) return;
+    if (!done) { onFacts(undefined); return; }           // 아직 모름(계산 중)
+    onFacts(m ? { model: m, facts54: factsText, now } : null); // null = 분해 실패·슬롯 없음
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [factsKey]);
+  }, [done, modelKey, factsKey, onFacts]);
   useEffect(() => { if (onBigRows) onBigRows(done ? bigCount : null); }, [done, bigCount, onBigRows]);
   if (!m) return null;
 
@@ -199,8 +191,6 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
           ))}
         </div>
       )}
-
-      {say && <p className="tcs-say"><span className="tcs-say-k">버니 요약</span>{say}</p>}
 
       <div className="tcs-box">
         {m.big.map((b) => {
@@ -248,8 +238,6 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
         .tcs-nd p { margin: 0; font-size: var(--fs-1); color: var(--color-ink-2); line-height: 1.5; overflow-wrap: anywhere; }
         .tcs-nd p + p { margin-top: 5px; }
         .tcs-nd b { color: var(--color-warning-ink); font-weight: 800; }
-        .tcs-say { margin: 0 0 5px; font-size: var(--fs-2); line-height: 1.45; color: var(--color-ink); overflow-wrap: anywhere; }
-        .tcs-say-k { font-size: var(--fs-1); font-weight: 800; color: var(--ob-ink); background: var(--ob-soft); border-radius: 4px; padding: 0 5px; margin-right: 6px; }
         .tcs-box { background: var(--color-card); border: 1px solid var(--color-line); border-radius: var(--radius-sm); overflow: hidden; }
         .tcs :global(.tcs-big) { display: block; border-left: 3px solid var(--color-warning); padding: 5px 12px; color: var(--color-ink); text-decoration: none; }
         .tcs :global(.tcs-big + .tcs-big) { border-top: 1px solid var(--color-line); }
