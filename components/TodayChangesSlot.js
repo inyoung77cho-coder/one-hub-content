@@ -15,6 +15,7 @@ import { fetchLiveEtfKrw } from "../lib/etfLive";
 import { getAllStockPositions } from "../lib/allHoldings";
 import { getIsOperator } from "../lib/isOperator"; // [S54/자산설명] 운영자만(S54-A)
 import { buildExplainFacts, validateExplain, readExplainCache, requestExplainOnce } from "../lib/assetExplain"; // [S54/자산설명] 사실표→문장(후검증)
+import { tieBreak, targetScore, getWeeklyScores, onRecheck } from "../lib/personalize"; // [S55-A] 금액이 비슷할 때만 관심 높은 쪽이 위
 
 // [S50] 표시 기준 — 운용자산 대비 비율. 상수 한 곳에만 둔다.
 export const SLOT_THRESHOLD_RATIO = 0.002;   // 운용자산의 0.2%
@@ -58,14 +59,15 @@ export function basisLabel(market, date, now = Date.now()) {
 }
 
 // 표시 모델 — decompose 결과를 줄로 나누기만 한다(새 수치 계산 없음, 비교·정렬만).
-export function buildSlotModel(r, operatingUk, names = {}) {
+// [S55-A] interest = 이번 주 관심 점수(lib/personalize.getWeeklyScores) | null. null 이면 종전과 완전히 같다.
+export function buildSlotModel(r, operatingUk, names = {}, interest = null) {
   if (!r || !r.ok || !(Number(operatingUk) > 0)) return null;
   const withAmt = (r.items || []).filter((it) => it.amountBy);
   if (!withAmt.length) return null;
   const threshold = Number(operatingUk) * 1e8 * SLOT_THRESHOLD_RATIO;
   const cands = [
     ...withAmt.map((it) => ({
-      type: "own", key: `own:${it.target}`, amt: it.amountBy.own, pp: it.own,
+      type: "own", key: `own:${it.target}`, amt: it.amountBy.own, pp: it.own, kind: it.kind, target: it.target,
       title: `${names[it.target] || it.target} 고유`, market: it.marketIndex, date: it.to,
       href: it.kind === "stock" ? "/pwa?tab=portfolio" : "/pwa/etf",
     })),
@@ -74,9 +76,12 @@ export function buildSlotModel(r, operatingUk, names = {}) {
       title: `${SECTOR_LABEL[g.bench] || g.bench} 섹터`, market: "spx", date: g.to, href: "/pwa/etf",
     })),
   ];
-  const big = cands.filter((c) => Math.abs(c.amt) >= threshold)
-    .sort((a, b) => Math.abs(b.amt) - Math.abs(a.amt))
-    .slice(0, SLOT_MAX_BIG_ROWS);
+  // 금액 절대값 큰 순(S50 규칙 그대로). [S55-A] 점수가 있으면 이웃 두 줄의 금액 차이가 S50_TIE_RATIO 이내일 때만
+  //   관심 높은 쪽을 한 칸 위로(그다음 SLOT_MAX_BIG_ROWS 로 자른다). 차이가 뚜렷하면 금액이 이긴다.
+  const sorted = cands.filter((c) => Math.abs(c.amt) >= threshold)
+    .sort((a, b) => Math.abs(b.amt) - Math.abs(a.amt));
+  const scoreOf = interest ? (c) => (c.type === "own" ? targetScore(interest, c.kind, c.target) : Math.max(0, ...(c.members || []).map((t) => targetScore(interest, null, t)))) : null;
+  const big = tieBreak(sorted, scoreOf).slice(0, SLOT_MAX_BIG_ROWS);
   // 시장별 기준일(분해된 대상의 실제 종가 날짜)
   const asOf = r.asOf || {};
   const mkts = ["spx", "kospi"].filter((k) => asOf[k]); // 미국 → 국내 순
@@ -134,7 +139,14 @@ export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
     return () => { alive = false; window.removeEventListener("onehub-assets-change", onChange); };
   }, [trader]);
 
-  const m = res ? buildSlotModel(res.r, operatingUk, res.names) : null;
+  // [S55-A] 이번 주 관심 점수(끔·14일 미만·서버 렌더면 null = 종전). 설정을 바꾸면 즉시 다시 읽는다.
+  const [interest, setInterest] = useState(null);
+  useEffect(() => {
+    const read = () => { try { setInterest(getWeeklyScores(trader)); } catch { setInterest(null); } };
+    read();
+    return onRecheck(read); // 설정 변경 · 동기화 완료 때 다시 읽는다
+  }, [trader]);
+  const m = res ? buildSlotModel(res.r, operatingUk, res.names, interest) : null;
   const bigCount = m ? m.big.length : 0;
   // [S54/자산설명] 운영자에게만, 고유·섹터 큰 줄이 있는 날에만, 하루 1회 — 사실표를 문장으로(후검증 통과분만).
   //   기존 표시는 그대로 두고 문장을 '덧붙인다'. 문장이 없어도(버림·실패·대기) 화면은 완전하다.

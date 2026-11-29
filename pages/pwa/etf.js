@@ -17,6 +17,7 @@ import EtfTrendTheme from "../../components/EtfTrendTheme"; // [S25-8/9] 추세�
 import { ensureDailySnapshot } from "../../lib/dailySnapshot"; // [S22-3] 총자산 곡선 적립 backstop
 import { taxFocusOf, isTaxSeason, currentMonth } from "../../lib/taxCalendar"; // [S22-8] ETF 세금 달력(평시 접힘)
 import { classifyEtf } from "../../lib/etfClassify";
+import { getListSortScores, sortByInterest, targetScore, onRecheck } from "../../lib/personalize"; // [S55-C] '자주 보는 항목을 위로'(설정·기본 꺼짐)
 import { useTabState } from "../../lib/pwa/useTabState";
 import EtfAllocationPie from "../../components/EtfAllocationPie";
 import { recommendEtfs } from "../../lib/etfRecommend";
@@ -178,6 +179,16 @@ export default function EtfDashboard() {
   const [refreshing, setRefreshing] = useState(false); // [실시간] 수동 새로고침 진행중
   const [acctFilter, setAcctFilter] = useState("일반"); // [S4] 계좌 유형 필터([일반][개인연금][퇴직연금][ISA])
   const [detailOpen, setDetailOpen] = useState(false); // [D4] 종목별 수익 분해 접기(페이지 길이 축약)
+  // [S55-C] 내 ETF 목록 정렬용 이번 주 관심 점수 — 설정 꺼짐(기본)·성향 반영 끔·기록 14일 미만이면 null = 종전 순서.
+  //   순서만 바꾼다(금액·비중·손익 표시는 같은 holdingMetrics 그대로). 설정을 끄면 이벤트로 즉시 원래 순서.
+  const [listScores, setListScores] = useState(null);
+  useEffect(() => {
+    const read = () => { try { setListScores(getListSortScores(getTrader())); } catch { setListScores(null); } };
+    read();
+    const off = onRecheck(read);
+    window.addEventListener("onehub-trader-change", read);
+    return () => { off(); window.removeEventListener("onehub-trader-change", read); };
+  }, []);
   const [fcOpen, setFcOpen] = useState(false); // [S7.4] 예측 섹션 기본 접기
   // [S38 EF-02b] 연금 납입액 입력은 연금 페이지로 이전됨(연도 태깅). ETF의 레거시 pensionContrib state·로드·setter는 죽은 코드라 제거.
   const [targetAlloc, setTargetAlloc] = useState(null); // [E-4] 목표 배분(onehub_target_alloc)
@@ -1373,7 +1384,8 @@ export default function EtfDashboard() {
           <div className="me-groups">
             {/* [S4·계좌 세분화] 계좌 유형별 그룹 — 세제가 다르므로 버킷별 평가·세제 안내 분리 · 상단 필터 반영 */}
             {(() => { const presentAccts = ACCOUNTS.filter((a) => (acctFilter === "전체" || acctFilter === a) && holdings.some((h) => (h.account || "일반") === a)); const firstPension = presentAccts.find(isPensionAcct); return presentAccts.map((acct) => {
-              const rows = holdings.filter((h) => (h.account || "일반") === acct);
+              const rows0 = holdings.filter((h) => (h.account || "일반") === acct);
+              const rows = listScores ? sortByInterest(rows0, (h) => targetScore(listScores, "etf", h.ticker) + targetScore(listScores, "pension", h.ticker)) : rows0; // [S55-C] 켜져 있을 때만
               const sub = rows.reduce((acc, h) => { const v = holdingMetrics(h).valueKrw; return acc + (v || 0); }, 0);
               return (
                 <div className="me-grp" key={acct}>

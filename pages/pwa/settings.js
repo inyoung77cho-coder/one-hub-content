@@ -16,6 +16,7 @@ import { logout } from "../../lib/session";
 import ExitScreen from "../../components/ExitScreen";
 import FeedbackButton from "../../components/FeedbackButton";
 import { getHomeScreen, setHomeScreen } from "../../lib/homeScreen"; // [S46 R3] '자산' 첫 화면 선택(기기별·동기화 안 함)
+import { getPrefs as getPersonalizePrefs, setPrefs as setPersonalizePrefs, EXPLAIN_LINE } from "../../lib/personalize"; // [S55] 성향 반영(기기별·동기화 안 함)
 
 function urlBase64ToUint8Array(base64String) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -72,6 +73,7 @@ export default function Settings() {
   const [theme, setTheme] = useState("light");
   const [allowZoom, setAllowZoom] = useState(false); // [S24-4] 화면 확대 허용(핀치 탈출구)
   const [homeScreen, setHomeScreenState] = useState("simple"); // [S46 R3] simple=/pwa/home(기본) · full=/pwa/assets
+  const [pz, setPz] = useState({ off: false, listSort: false }); // [S55] 성향 반영 설정(기본: 반영 켜짐 · 목록 정렬 꺼짐)
   const [pushOn, setPushOn] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMsg, setPushMsg] = useState("");
@@ -120,6 +122,7 @@ export default function Settings() {
     try { setTheme(localStorage.getItem("onehub_theme") || "light"); } catch {}
     try { setAllowZoom(localStorage.getItem("onehub_allow_zoom") === "1"); } catch {}
     setHomeScreenState(getHomeScreen());
+    setPz(getPersonalizePrefs());
     try { setTrader(localStorage.getItem("onehub_trader") || "A"); } catch {}
     try { setOpsView(localStorage.getItem("onehub_ops_view") === "1"); } catch {}
     loadHealth();
@@ -341,6 +344,23 @@ export default function Settings() {
             </div>
             <div className="hint">간단히: 운용자산 숫자 하나와 자산군 몇 줄만. 전체: 지금까지의 자산 화면. 이 기기에만 적용됩니다.</div>
             {homeScreen === "simple" && <div className="hint"><Link href="/pwa/home" style={{ color: "var(--color-primary)", fontWeight: 700 }}>간단한 첫 화면 열기 ›</Link></div>}
+          </div>
+
+          {/* [S55] 성향 반영 — 설명 한 줄 + 끌 수 있게(원칙 6). 기기별 취향이라 동기화하지 않는다. */}
+          <div className="card">
+            <div className="k">성향 반영</div>
+            <div className="row">
+              <span className="l">성향 반영 {pz.off ? "꺼짐" : "켜짐"}</span>
+              <button className={`sw ${pz.off ? "" : "on"}`} role="switch" aria-checked={!pz.off} aria-label={pz.off ? "성향 반영 켜기" : "성향 반영 끄기"}
+                onClick={() => setPz(setPersonalizePrefs({ off: !pz.off }))}><span className="knob" /></button>
+            </div>
+            <div className="hint">{EXPLAIN_LINE}. 끄면 첫 화면·오늘 달라진 것·ETF 목록이 모두 기본 순서로 한 번에 돌아갑니다.</div>
+            <div className="row" style={{ marginTop: 12, borderTop: "1px solid var(--color-line)", paddingTop: 12 }}>
+              <span className="l">자주 보는 항목을 위로</span>
+              <button className={`sw ${pz.listSort && !pz.off ? "on" : ""}`} role="switch" aria-checked={pz.listSort && !pz.off} aria-label="자주 보는 항목을 위로" disabled={pz.off}
+                onClick={() => setPz(setPersonalizePrefs({ listSort: !pz.listSort }))}><span className="knob" /></button>
+            </div>
+            <div className="hint">ETF 화면 '내 ETF' 목록의 순서만 바꿉니다(기본 꺼짐). 금액·비중은 그대로입니다. 이 기기에만 적용됩니다.</div>
           </div>
 
           {/* 계정 */}

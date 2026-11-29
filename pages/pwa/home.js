@@ -17,6 +17,7 @@ import LastUpdated from "../../components/LastUpdated";
 import { logInterest } from "../../lib/interestLog"; // [S48-2] 자산군 줄 탭(tap 1) — 화면 변화 없음
 import TodayChangesSlot, { SLOT_MAX_BIG_ROWS } from "../../components/TodayChangesSlot"; // [S50] 오늘 달라진 것(분해 표시만)
 import EchoSlot from "../../components/EchoSlot"; // [S51] 요즘 안 보신 것(반향실 안전장치)
+import { getWeeklyExpand, onRecheck, EXPAND_NOTE } from "../../lib/personalize"; // [S55-B] 접힌 줄 하나 펼치기(주 1회·14일 잠금)
 
 const uk = (v) => (v == null || !Number.isFinite(Number(v)) ? "—" : `${Number(v).toFixed(2)}억`);
 const num = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -59,6 +60,8 @@ export default function HomeSimplePage() {
   const [at, setAt] = useState(null);
   const hasData = useRef(false);
   const [s50Big, setS50Big] = useState(null); // [S51] S50 큰 줄 수(분해 완료 전 null)
+  const [prefTick, setPrefTick] = useState(0); // [S55] 성향 설정이 바뀌면 다시 판정
+  const [expandKey, setExpandKey] = useState(null); // [S55-B] 펼칠 접힌 줄(연금|현금|null). null = 종전(전부 접힘)
 
   const load = useCallback(() => {
     const tr = getTrader();
@@ -127,6 +130,17 @@ export default function HomeSimplePage() {
     { key: "cash", icon: "💵", label: "현금", val: num(bd.cash_uk), href: null },
     ...(hasResidence ? [{ key: "residence", icon: "🔑", label: "실거주", val: residenceUk, href: null, note: "배분 계산 제외" }] : []),
   ];
+
+  // [S55-B] 접힌 줄 중 하나만 — 비중 10%↑ · 이번 주 관심 > 0 · 실거주 제외(lib/personalize 한 곳). 클라이언트에서만 판정.
+  //   ★메시지가 아니라 숫자다(S51 예산 밖). 줄 수는 그대로, 그 줄만 큰 글씨 + 행동 사실 한 마디(점수 숫자 없음).
+  const expandSig = subRows.map((r) => `${r.key}:${r.val ?? ""}`).join("|");
+  useEffect(() => {
+    if (status !== "ok") { setExpandKey(null); return; }
+    try { setExpandKey(getWeeklyExpand(trader, subRows, opUk)); } catch { setExpandKey(null); }
+  }, [status, trader, opUk, expandSig, prefTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    return onRecheck(() => setPrefTick((t) => t + 1)); // 설정 변경 · 동기화 완료 때 다시 판정
+  }, []);
 
   const RowInner = ({ r, chevron }) => (
     <>
@@ -216,13 +230,18 @@ export default function HomeSimplePage() {
       {status === "ok" && s50Big != null && <EchoSlot trader={trader} ledger={L} budgetOk={s50Big + 1 <= SLOT_MAX_BIG_ROWS} />}
 
       <div className="hm-card sub">
-        {subRows.map((r) => (r.href ? (
-          <Link key={r.key} href={r.href} className="hm-row tap sm" onClick={() => logInterest("tap", "class", r.key)}>
-            <RowInner r={r} chevron />
-          </Link>
-        ) : (
-          <div key={r.key} className="hm-row sm"><RowInner r={r} /></div>
-        )))}
+        {subRows.map((r) => {
+          const ex = r.key === expandKey; // [S55-B] 펼친 줄 = 'sm' 을 떼고 행동 사실 한 마디
+          const rr = ex ? { ...r, note: EXPAND_NOTE } : r;
+          const cls = `hm-row${r.href ? " tap" : ""}${ex ? " ex" : " sm"}`;
+          return r.href ? (
+            <Link key={r.key} href={r.href} className={cls} onClick={() => logInterest("tap", "class", r.key)}>
+              <RowInner r={rr} chevron />
+            </Link>
+          ) : (
+            <div key={r.key} className={cls}><RowInner r={rr} /></div>
+          );
+        })}
       </div>
 
       <Link href="/pwa/assets?full=1" className="hm-all">전체 자산 화면 보기 ›</Link>{/* [S56-1] ?full=1 = 첫 화면 가드 통과(종전 화면) */}
@@ -267,6 +286,7 @@ export default function HomeSimplePage() {
         .hm-card :global(.hm-row) { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 18px; color: var(--color-ink); text-decoration: none; }
         .hm-card :global(.hm-row + .hm-row) { border-top: 1px solid var(--color-line); }
         .hm-card :global(.hm-row.sm) { min-height: 46px; }
+        .hm-card :global(.hm-row.ex) { background: var(--color-card); } /* [S55-B] 펼친 줄 — 기본 줄 크기(56px), 줄 수는 그대로 */
         .hm-card :global(.hm-row.tap:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: -2px; }
         .hm-card :global(.hm-row.tap:active) { background: var(--color-card-soft); }
         .hm-card :global(.hm-ic) { font-size: var(--fs-5); width: 22px; text-align: center; flex-shrink: 0; }
