@@ -1,7 +1,8 @@
 // [S46 R1/R2] 새 첫 화면 — 큰 숫자 하나(운용자산) + 세 줄(주식·ETF·부동산) + 접힌 세 줄(연금·현금·실거주).
 //   /pwa/assets(종전 화면)는 그대로 공존한다. 전환은 설정 '첫 화면'(lib/homeScreen.js)으로만.
 //   ★ 이 페이지는 자산을 더하지 않는다(N1). 숫자는 전부 lib/ledger.js 의 breakdown 에서 읽는다.
-//     예외 하나: 투자용 부동산 순액(invRealtyUk) — 원장이 아직 이 필드를 내보내지 않아 assets.js:146 과
+//     [S57-3] 투자용 부동산 순액은 원장 breakdown.inv_realestate_uk 를 읽는다(없을 때만 아래 로컬 계산으로 폴백).
+//     (종전 메모) 투자용 부동산 순액(invRealtyUk) — 원장이 아직 이 필드를 내보내지 않아 assets.js:146 과
 //     '같은 식'을 여기서도 계산한다(두 곳에서 따로 계산되는 상태 — 원장 승격은 다음 작업 후보).
 //   ★ 퍼센트·도넛·목표배분·오늘의 한 수·AI 조언·보유 목록은 넣지 않는다(각 상세 화면에 그대로 있음).
 //   ★ 숫자가 불완전하면(excluded_from_totals 경고) 큰 숫자 바로 아래에서 원장 message 그대로 말한다.
@@ -9,7 +10,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { getTrader, useTrader } from "../../lib/trader";
 import { getLedger } from "../../lib/ledger";
-import { recordSnapshot, getDelta } from "../../lib/assetHistory";
+import { recordSnapshot, getDelta, getHistory } from "../../lib/assetHistory"; // [S57-2] getHistory = 연결 안 될 때 '마지막 확인 값'
 import AppHeader from "../../components/AppHeader";
 import BottomNav from "../../components/BottomNav";
 import LastUpdated from "../../components/LastUpdated";
@@ -66,7 +67,9 @@ export default function HomeSimplePage() {
       .catch(() => ({ ok: false }))
       .then((a) => {
         setL(a); setAt(new Date());
-        setStatus(a && a.ok ? "ok" : "error");
+        // [S57-2] 원장이 자산을 하나도 못 찾았으면(ok:false 인데 sync_state 가 있음) 'empty' — 무엇 때문인지는 sync_state 로 말한다.
+        //   예외(getLedger 자체 실패)만 'error'.
+        setStatus(a && a.ok ? "ok" : (a && a.sync_state ? "empty" : "error"));
         if (a && a.ok) {
           hasData.current = true;
           recordSnapshot(tr, a);   // 다른 화면과 같은 전일대비 경로(같은 날은 병합)
@@ -96,6 +99,9 @@ export default function HomeSimplePage() {
 
   const bd = (L && L.breakdown) || {};
   const opUk = num(bd.operating_uk);
+  // [S57-2] 빈 상태 구분용 — 원장이 준 sync_state(pending|offline|ready|local|skipped) 와 마지막 스냅샷(연결 안 될 때만 씀)
+  const syncState = (L && L.sync_state) || null;
+  const lastSnap = status === "empty" && syncState === "offline" ? (() => { try { const h = getHistory(getTrader()); return h && h.length ? h[h.length - 1] : null; } catch { return null; } })() : null;
   const residenceUk = num(bd.residence_uk);
   const hasResidence = residenceUk != null && residenceUk > 0.005;
 
@@ -114,7 +120,7 @@ export default function HomeSimplePage() {
   const mainRows = [
     { key: "stock", icon: "📈", label: "주식", val: num(bd.stock_uk), href: "/pwa?tab=portfolio" },
     { key: "etf", icon: "💹", label: "ETF", val: num(bd.etf_uk), href: "/pwa/etf" },
-    { key: "realestate", icon: "🏠", label: "부동산", val: bd.realestate_uk != null ? invRealtyUk : null, href: "/pwa/realestate" },
+    { key: "realestate", icon: "🏠", label: "부동산", val: bd.realestate_uk != null ? (bd.inv_realestate_uk != null ? Number(bd.inv_realestate_uk) : invRealtyUk) : null, href: "/pwa/realestate" }, // [S57-3] 원장 값 우선
   ];
   const subRows = [
     { key: "pension", icon: "🏦", label: "연금", val: num(bd.pension_uk), href: "/pwa/pension" },
@@ -138,9 +144,31 @@ export default function HomeSimplePage() {
 
       <section className="hm-hero" aria-live="polite">
         <div className="hm-k">운용자산</div>
+        {status === "empty" ? (
+          // [S57-2] 자산을 못 찾았을 때 — sync_state 로 구분해 말한다. ★동기화가 안 끝났는데 '자산 없음'으로 단정하지 않는다.
+          //   경고 문구(SYNC_PENDING·BACKEND_UNAVAILABLE)는 아래 hm-warn 이 원장 message 를 그대로 보여 준다(새로 쓰지 않음).
+          syncState === "pending" ? (
+            <div className="hm-big" aria-busy="true"><span className="hm-wait">불러오는 중</span></div>
+          ) : syncState === "offline" ? (
+            <div className="hm-empty">
+              <div className="hm-ek">연결되지 않았습니다</div>
+              {lastSnap && <div className="hm-elast">마지막 확인 {lastSnap.date} · {uk(lastSnap.operating ?? lastSnap.total)}</div>}
+              <button type="button" className="hm-retry" onClick={load}>다시 시도</button>
+            </div>
+          ) : (
+            <div className="hm-empty">
+              <div className="hm-ek">아직 자산을 등록하지 않으셨습니다</div>
+              <div className="hm-eact">
+                <Link href="/pwa/onboarding" className="hm-ebtn">처음 설정하기 ›</Link>
+                <Link href="/pwa/input" className="hm-ebtn sub">자산 직접 입력 ›</Link>
+              </div>
+            </div>
+          )
+        ) : (
         <div className="hm-big" aria-busy={status === "loading"}>
           {status === "loading" && opUk == null ? <span className="hm-wait">불러오는 중</span> : uk(opUk)}
         </div>
+        )}
         {warns.length > 0 && (
           <p className="hm-warn" role="status">⚠ {warns[0].message}{warns.length > 1 ? ` 외 ${warns.length - 1}건` : ""}</p>
         )}
@@ -208,6 +236,14 @@ export default function HomeSimplePage() {
         .hm-k { font-size: var(--fs-3); font-weight: 700; color: var(--color-ink-2); }
         .hm-big { font-size: clamp(44px, 17vw, 66px); font-weight: 900; letter-spacing: -3.5px; line-height: 1.08; font-variant-numeric: tabular-nums; color: var(--color-ink); white-space: nowrap; margin: 4px 0 6px; }
         .hm-wait { font-size: var(--fs-6); font-weight: 700; letter-spacing: 0; color: var(--color-ink-3); }
+        .hm-empty { margin: 10px auto 8px; max-width: 340px; }
+        .hm-ek { font-size: var(--fs-6); font-weight: 800; color: var(--color-ink); line-height: 1.35; }
+        .hm-elast { margin-top: 6px; font-size: var(--fs-2); color: var(--color-ink-2); font-variant-numeric: tabular-nums; }
+        .hm-empty .hm-retry { margin-top: 8px; font-size: var(--fs-3); }
+        .hm-eact { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
+        .hm :global(.hm-ebtn) { display: inline-block; padding: 10px 16px; border-radius: var(--radius-pill); background: var(--color-primary); color: var(--color-on-primary, #fff); font-size: var(--fs-3); font-weight: 800; text-decoration: none; }
+        .hm :global(.hm-ebtn.sub) { background: var(--color-card); color: var(--color-primary); border: 1px solid var(--color-line); }
+        .hm :global(.hm-ebtn:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: 2px; }
         .hm-warn { margin: 2px auto 8px; max-width: 360px; font-size: var(--fs-2); line-height: 1.5; font-weight: 700; color: var(--color-warning-ink); background: var(--color-warning-soft); border-radius: var(--radius-pill); padding: 6px 12px; overflow-wrap: anywhere; }
         .hm-guide { margin: 0 auto 10px; max-width: 360px; text-align: left; font-size: var(--fs-2); color: var(--color-ink-2); background: var(--color-card); border: 1px solid var(--color-line); border-radius: var(--radius-sm); padding: 8px 12px; }
         .hm-guide summary { cursor: pointer; font-weight: 800; color: var(--color-primary); list-style-position: inside; }

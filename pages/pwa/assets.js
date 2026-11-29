@@ -159,7 +159,10 @@ function AssetsMapPage() {
   //   여기서 분리해내는 투자용 부동산 값도 동일하게 순액(평가−보증금)으로 맞춰야 실거주 잔여값이
   //   맞게 계산된다(양쪽 다 총액이면 상관없지만 한쪽만 순액이면 실거주가 부풀어 보인다).
   const realtyUk = bd.realestate_uk != null ? Number(bd.realestate_uk) : 0;
-  const invRealtyUk = invProps.reduce((s, p) => s + Math.max(0, (Number(p.valueUk) || 0) - (Number(p.deposit) || 0)), 0);
+  // [S57-3] 투자용 부동산 순액은 원장(breakdown.inv_realestate_uk)을 읽는다 — 없으면(구 원장·null) 종전 로컬 계산(무회귀).
+  //   이 값을 쓰는 곳: residenceUk 폴백 · opClass.realestate(목표 배분 분모) · summaryCards 부동산 · mapRows 부동산(투자) 2곳.
+  const invRealtyUk = bd.inv_realestate_uk != null ? Number(bd.inv_realestate_uk)
+    : invProps.reduce((s, p) => s + Math.max(0, (Number(p.valueUk) || 0) - (Number(p.deposit) || 0)), 0);
   // [S23 T-2] 실거주/운용은 lib/ledger.js 가 낸 필드를 읽는다(오늘 페이지와 같은 소스). 없으면 로컬 폴백(무회귀).
   const residenceUk = bd.residence_uk != null ? Number(bd.residence_uk) : Math.max(0, realtyUk - invRealtyUk); // 실거주(못 파는 자산)
   const hasResidence = residenceUk > 0.005;

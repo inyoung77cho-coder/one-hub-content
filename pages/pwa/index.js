@@ -17,6 +17,7 @@ import { cachedJson } from '../../lib/quoteCache'; // [S20-1] 중복 GET 30초 �
 import { computeAiFreshness } from '../../lib/aiFreshness'; // [S20-3] AI 갱신 상태(오늘 탭과 공유)
 import { recordSnapshot as recordAssetSnapshot, getDelta as getAssetDelta } from '../../lib/assetHistory';
 import { assetsHref } from '../../lib/homeScreen'; // [S46] 앱 시작 = 설정의 첫 화면
+import { decideEntry } from '../../lib/onboardState'; // [S57-1] 온보딩 판정을 동기화 이후로(불확실하면 위저드 아님)
 import { dedupBy } from '../../lib/useDedup';
 import { useTabState } from '../../lib/pwa/useTabState';
 import { samplePolicy, verdictColor as sampleVerdictColor, canAutoML, ML_MIN_SAMPLE } from '../../lib/sampleSize';
@@ -377,11 +378,14 @@ export default function PWADashboard({ latestReport }) {
       // [S46 사용자 지시 2026-11-15] 앱을 켜면 항상 '첫 화면'으로 — 설정 첫 화면(기본 간단히=/pwa/home,
       //   '전체'를 고르면 /pwa/assets). manifest start_url(/pwa)은 그대로 두고 여기서 앱 안 리다이렉트만 한다.
       //   (종전 진입점이던 오늘의 대결은 AI 탭 /pwa?tab=report&sec=vs 에 그대로 있다.)
-      if (onboarded) { router.replace(assetsHref()); return; }
-      // 최초 사용자(프로필·온보딩 모두 없음) → 위저드 1회 진입.
-      //   ★ 딥링크(?tab=·?code=)로 들어온 경우엔 절대 튕기지 않는다. isReady 이후라 판정이 정확하다.
-      router.replace('/pwa/onboarding');
-      return;
+      if (onboarded) { router.replace(assetsHref()); return; } // 로컬 기록이 있으면 기다리지 않는다
+      // [S57-1] 로컬 기록이 없으면 판정을 동기화 이후로 — 본체 lib/onboardState.decideEntry(최대 3.5초 대기).
+      //   ready + 서버도 비어 있음 = 위저드(최초 사용자). ready + 자산 있음 · pending(타임아웃) · offline = 첫 화면.
+      //   ★불확실하면 위저드로 튕기지 않는다 — 기존 사용자가 자산을 다시 입력하면 서버 자산 위에 중복으로 쌓인다.
+      //   ★ 딥링크(?tab=·?code=)로 들어온 경우엔 이 분기에 오지 않는다(절대 튕기지 않음). isReady 이후라 판정이 정확하다.
+      let cancelled = false;
+      decideEntry().then((d) => { if (!cancelled) router.replace(d.to === 'wizard' ? '/pwa/onboarding' : assetsHref()); });
+      return () => { cancelled = true; };
     }
     // [v10 UI] 딥링크(?tab=)로 진입 시 = 다른 페이지에서 넘어온 재방문 → 스플래시 건너뜀(버그#3)
     if (tabParam) { setTab(tabParam); setSplash(false); }
