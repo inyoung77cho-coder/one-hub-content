@@ -10,6 +10,7 @@ import { fetchLiveEtfKrw } from "../lib/etfLive";
 import { getAllStockPositions } from "../lib/allHoldings";
 import { cachedJson } from "../lib/quoteCache";
 import { buildCandidates, judgeEcho, dismissEcho, readEchoState, writeEchoState, readInterestEvents } from "../lib/echoGuard";
+import { getOtherDeviceScores } from "../lib/interestLog"; // [S53] 다른 기기 합산 점수(28일 이내 기기 레코드)
 
 const fmtUk = (v) => `${Number(v).toFixed(2)}억`;
 const sgn = (x) => (x > 0 ? "+" : x < 0 ? "−" : "");
@@ -36,7 +37,7 @@ export default function EchoSlot({ trader, ledger, budgetOk }) {
           getAllStockPositions(trader).catch(() => []),
         ]);
         const cands = buildCandidates({ ledger, etfLive, etfReport, stockPositions });
-        const r = judgeEcho({ state: readEchoState(), cands, events: readInterestEvents(), trader, budgetOk });
+        const r = judgeEcho({ state: readEchoState(), cands, events: readInterestEvents(), trader, budgetOk, remoteScores: getOtherDeviceScores(trader) });
         if (r.changed) writeEchoState(r.state);
         if (alive) setView(r.mode === "none" ? null : { mode: r.mode, item: r.item });
       } catch {
