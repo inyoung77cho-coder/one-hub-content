@@ -16,14 +16,16 @@ import Link from "next/link";
 import css from "styled-jsx/css";
 import TutorBunny from "./TutorBunny";
 import { getIsOperator } from "../lib/isOperator";
-import { getConsent } from "../lib/buddyStore";
+import { getConsent, getDay, patchDay, addNote, todayKst } from "../lib/buddyStore"; // [B3/버니] 오늘의 흐름 읽기·피드백·자료(레코드 모양 그대로)
 import { loadFacts } from "../lib/buddyFacts";
 import {
   readExplainCache, requestExplainOnce, validateExplain,
   validateChat, chatReplyFor, CHAT_REPLY_ADVICE, CHAT_ADVICE_Q,
   readChatCount, bumpChatCount, CHAT_DAILY_LIMIT, CHAT_LIMIT_TEXT,
 } from "../lib/assetExplain";
-import { BUNNY_TEXT, quietLine, seenToday, markSeen, movementText, buildChatFacts, suggestChips } from "../lib/bunnyHome";
+import { BUNNY_TEXT, quietLine, seenToday, markSeen, movementText, buildChatFacts, suggestChips,
+  readTodayFlow, flowKey, flowVote, toggleFlowVote, addFlowNote, flowTopicPayload, flowTopicText,
+  FLOW_QUIET_TEXT, FLOW_NONE_TEXT, FLOW_CHIPS } from "../lib/bunnyHome"; // [B3/버니] 흐름 helpers
 import { getSyncState, SYNC_EVENT } from "../lib/syncManager"; // [B2/버니] 동기화 전에는 묻지 않는다(읽기만)
 import { parseAmountKo, fmtAmountKo } from "../lib/parseAmountKo"; // [B2/버니] 금액은 코드로만 읽는다
 import { OB_TEXT, onboardPlan, rangeCheck, saveOnboardValue, markOnboarded } from "../lib/bunnyOnboard"; // [B2/버니]
@@ -72,6 +74,12 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
   const [talking, setTalking] = useState(false);
   const [audioErr, setAudioErr] = useState(false);
   const factsRef = useRef(null);                  // 펼친 동안 쓰는 buddyFacts(메모리)
+  // [B3/버니] 오늘의 흐름 — /pwa/buddy 가 저장한 그날 결과를 읽기만(생성·LLM 없음). 펼칠 때 다시 읽는다.
+  const [flow, setFlow] = useState({ date: "", state: "none", topics: [], feedback: {} });
+  const [selFlow, setSelFlow] = useState(null);   // 고른 흐름 순번
+  const [flowNote, setFlowNote] = useState("");   // "담았어요" 같은 상태 한 줄(메모리)
+  const reloadFlow = useCallback(() => { try { setFlow(readTodayFlow(trader, getDay, todayKst)); } catch { setFlow({ date: "", state: "none", topics: [], feedback: {} }); } }, [trader]);
+  useEffect(() => { reloadFlow(); }, [reloadFlow]);
   const audioRef = useRef(null);
   const guardRef = useRef(null);
 
@@ -150,7 +158,8 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
   useEffect(() => () => { clearGuard(); try { audioRef.current?.pause(); } catch {} }, []);
 
   // ── 대화 ──
-  const send = useCallback(async (q0) => {
+  // [B3/버니] flowT = 흐름 한 건(그 건에 대한 질문). 같은 경로·같은 한도·같은 후검증 — 사실표에 그 건의 글만 더한다.
+  const send = useCallback(async (q0, flowT = null) => {
     const q = String(q0 || "").trim().slice(0, 600);
     if (!q || busy) return;
     setInput("");
@@ -163,18 +172,22 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
     try {
       if (!factsRef.current) factsRef.current = (await loadFacts(trader)).facts;
       const movement = movementText(model, operatingUk, facts54);
-      const chatFacts = buildChatFacts(movement, factsRef.current, facts54);
+      // 흐름 질문이면 엔진 topic = 그 건의 저장된 필드 그대로, 검증 사실표 = 내 자산 사실 + 그 건의 글(엔진이 본 것만 허용)
+      const chatFacts = flowT
+        ? buildChatFacts("", factsRef.current, null, { text: flowTopicText(flowT), names: flowT.related || [] })
+        : buildChatFacts(movement, factsRef.current, facts54);
+      const topic = flowT ? flowTopicPayload(flowT) : { title: "오늘 자산 움직임 사실표", fact: movement.slice(0, 800) };
       setCount(bumpChatCount());
       const r = await fetch("/api/ops/buddy/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ facts: factsRef.current, topic: { title: "오늘 자산 움직임 사실표", fact: movement.slice(0, 800) }, history, question: q, research: false }),
+        body: JSON.stringify({ facts: factsRef.current, topic, history, question: q, research: false }),
       });
       const d = r.ok ? await r.json().catch(() => null) : null;
-      if (!d || typeof d.answer !== "string") { setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q }]); return; }
+      if (!d || typeof d.answer !== "string") { setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q, retryT: flowT }]); return; }
       const v = validateChat(d.answer, chatFacts); // ★후검증 — 걸리면 정해진 문장(버린 답은 어디에도 남기지 않는다)
       setMsgs((cur) => [...cur, v.ok ? { who: "bunny", text: v.text } : { who: "bunny", text: chatReplyFor(v.reason), fixed: true }]);
     } catch {
-      setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q }]);
+      setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q, retryT: flowT }]);
     } finally { setBusy(false); }
   }, [busy, msgs, trader, model, operatingUk, facts54]);
 
@@ -217,6 +230,10 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
         <div className="hb-row">
           <span className="hb-face" aria-hidden="true"><TutorBunny kind={teacher} phase={phase} size={34} /></span>
           <p className="hb-t clamp" aria-live="polite">
+            {/* [B3/버니] 접힘에서는 건수만 — 글 첫머리 알약(두 줄 안에 들어간다). 누르면 펼쳐서 목록 */}
+            <button type="button" className="hb-pill" onClick={() => { reloadFlow(); setOpen(true); }}>
+              {flow.state === "topics" ? `오늘의 흐름 ${flow.topics.length}건` : flow.state === "quiet" ? "오늘의 흐름 없음" : "흐름 정리 전"}
+            </button>
             {quietDay ? BUNNY_TEXT.secondVisit
               : shown || (line.kind === "wait" ? "" : line.kind === "hidden" ? BUNNY_TEXT.hidden : BUNNY_TEXT.failed)}
           </p>
@@ -235,6 +252,44 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
             <button type="button" className="hb-b" onClick={() => setOpen(false)}>접기</button>
           </div>
           {shown && <p className="hb-bub bunny">{shown}</p>}
+          {/* [B3/버니] 오늘의 흐름 — 저장된 글 그대로(다시 만들지 않는다). 정리 전이면 /pwa/buddy 로 보내기만(여기서 생성하지 않는다) */}
+          <div className="hb-flow">
+            <p className="hb-flk">오늘의 흐름</p>
+            {flow.state === "none" && (
+              <p className="hb-bub bunny">{FLOW_NONE_TEXT} <Link href="/pwa/buddy" className="hb-link">버니 화면에서 정리하기 →</Link></p>
+            )}
+            {flow.state === "quiet" && <p className="hb-bub bunny">{FLOW_QUIET_TEXT}</p>}
+            {flow.state === "topics" && flow.topics.map((t, i) => {
+              const on = selFlow === i;
+              const v = flowVote(flow.feedback, t, i);
+              return (
+                <div key={flowKey(t, i)} className={`hb-fi${on ? " on" : ""}`}>
+                  <button type="button" className="hb-ft" aria-expanded={on} onClick={() => { setSelFlow(on ? null : i); setFlowNote(""); }}>{t.title}</button>
+                  {on && (<>
+                    {t.fact && <p className="hb-ff">{t.fact}</p>}
+                    <div className="hb-chips">
+                      {FLOW_CHIPS.map((c) => (
+                        <button key={c} type="button" className="hb-chip" disabled={busy} onClick={() => send(c, t)}>{c}</button>
+                      ))}
+                      <button type="button" className="hb-chip" onClick={() => {
+                        const r = addFlowNote(trader, flow.date, t, { getDay, addNote });
+                        setFlowNote(r.added ? "자료로 담았어요. 다음 정리 때 버니 화면에서 함께 봐요." : "이미 담아 두었어요.");
+                      }}>이거 더 알아봐 줘</button>
+                    </div>
+                    <div className="hb-fb">
+                      <span>도움이 됐나요?</span>
+                      {/* 👍/👎 만(자유 텍스트 없음) · 다시 누르면 해제 · 기기에만 기록 · 집계는 그리지 않는다(B6) */}
+                      <button type="button" className={`hb-vote${v === "up" ? " on" : ""}`} aria-pressed={v === "up"} aria-label="도움이 됐어요"
+                        onClick={() => { const fb = toggleFlowVote(trader, flow.date, t, i, "up", { getDay, patchDay }); setFlow((f) => ({ ...f, feedback: fb })); }}>👍</button>
+                      <button type="button" className={`hb-vote${v === "down" ? " on" : ""}`} aria-pressed={v === "down"} aria-label="도움이 안 됐어요"
+                        onClick={() => { const fb = toggleFlowVote(trader, flow.date, t, i, "down", { getDay, patchDay }); setFlow((f) => ({ ...f, feedback: fb })); }}>👎</button>
+                    </div>
+                    {flowNote && <p className="hb-fn" role="status">{flowNote}</p>}
+                  </>)}
+                </div>
+              );
+            })}
+          </div>
           <div className="hb-chips">
             {suggestChips(model).map((c) => (
               <button key={c} type="button" className="hb-chip" disabled={busy} onClick={() => send(c)}>{c}</button>
@@ -244,7 +299,7 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
             {msgs.map((m, i) => (
               <p key={i} className={`hb-bub ${m.who}${m.fixed ? " fixed" : ""}`}>
                 {m.text}
-                {m.retryQ && <button type="button" className="hb-b in" onClick={() => send(m.retryQ)}>다시</button>}
+                {m.retryQ && <button type="button" className="hb-b in" onClick={() => send(m.retryQ, m.retryT || null)}>다시</button>}
               </p>
             ))}
             {busy && <p className="hb-bub bunny wait">…</p>}
@@ -405,6 +460,20 @@ const STYLE = css`
   .hb-chips { display: flex; flex-wrap: wrap; gap: 5px; }
   .hb-chip { font: inherit; font-size: var(--fs-1); font-weight: 700; padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--ob); background: var(--ob-soft); color: var(--ob-ink); cursor: pointer; }
   .hb-chip:disabled { opacity: 0.5; }
+  /* [B3/버니] 오늘의 흐름 */
+  .hb-pill { font: inherit; font-size: var(--fs-1); font-weight: 800; line-height: 1.3; padding: 0 7px; margin-right: 6px; border-radius: var(--radius-pill); border: none; background: var(--ob-soft); color: var(--ob-ink); cursor: pointer; vertical-align: 1px; }
+  .hb.gray .hb-pill { background: var(--color-card); color: var(--color-ink-2); }
+  .hb-pill:focus-visible, .hb-ft:focus-visible, .hb-vote:focus-visible { outline: 2px solid var(--ob); outline-offset: 1px; }
+  .hb-flow { display: flex; flex-direction: column; gap: 5px; }
+  .hb-flk { margin: 2px 0 0; font-size: var(--fs-1); font-weight: 900; color: var(--color-ink-2); }
+  .hb-fi { border: 1px solid var(--color-line); border-radius: var(--radius-sm); padding: 6px 9px; display: flex; flex-direction: column; gap: 6px; }
+  .hb-fi.on { border-color: var(--ob); }
+  .hb-ft { font: inherit; font-size: var(--fs-2); font-weight: 800; text-align: left; color: var(--color-ink); background: none; border: none; padding: 0; cursor: pointer; overflow-wrap: anywhere; }
+  .hb-ff { margin: 0; font-size: var(--fs-2); line-height: 1.5; color: var(--color-ink-2); overflow-wrap: anywhere; }
+  .hb-fb { display: flex; align-items: center; gap: 6px; font-size: var(--fs-1); color: var(--color-ink-3); }
+  .hb-vote { font: inherit; font-size: var(--fs-3); line-height: 1; padding: 3px 8px; border-radius: var(--radius-pill); border: 1px solid var(--color-line); background: var(--color-card); cursor: pointer; }
+  .hb-vote.on { border-color: var(--ob); background: var(--ob-soft); }
+  .hb-fn { margin: 0; font-size: var(--fs-1); color: var(--ob-ink); }
   .hb :global(a.hb-chip) { text-decoration: none; display: inline-block; } /* [B2/버니] 링크 칩(계좌 연결·직접 입력) */
   .hb-msgs { display: flex; flex-direction: column; gap: 5px; }
   .hb-bub { margin: 0; max-width: 88%; padding: 6px 10px; border-radius: 12px; font-size: var(--fs-2); line-height: 1.45; overflow-wrap: anywhere; }
