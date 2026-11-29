@@ -217,7 +217,8 @@ export default function PensionPage() {
   };
 
   // [S41-0 선행-2] 로컬 보유(onehub_etf_holdings / onehub_etf_other)를 계좌별로 읽어 표시·편집.
-  //   ★ getLedger()·합산은 건드리지 않는다 — etfLive 가 이미 전 계좌를 합산 중(표시 복원일 뿐).
+  //   ★ 표시만 담당한다. 합산은 lib/ledger 한 곳 — [2026-11-29] 이 계좌에 스냅샷이 있으면 이 보유는
+  //     이미 스냅샷 평가액에 들어 있어 etfLive 가 ETF 합산에서 빼고 연금으로만 센다(이중계상 차단).
   useEffect(() => { setMounted(true); }, []);
   const tr = mounted ? getTrader() : "A";
   const refreshHold = () => { setHoldTick((t) => t + 1); try { window.dispatchEvent(new Event("onehub-assets-change")); } catch (e) {} };
@@ -355,7 +356,7 @@ export default function PensionPage() {
         return (
           <section className="card" style={{ marginTop: 10 }}>
             <div style={{ fontSize: "0.86rem", fontWeight: 800, marginBottom: 2 }}>🧾 직접 입력 보유 <span style={{ fontWeight: 600, fontSize: "0.72rem", color: "var(--color-ink-3)" }}>{acct.label} · 로컬</span></div>
-            <div style={{ fontSize: "0.68rem", color: "var(--color-ink-3)", marginBottom: 8, lineHeight: 1.4 }}>아래 증권사 붙여넣기(서버 스냅샷)와 <b>출처가 다른</b>, 직접 입력한 보유입니다. 종합자산에는 이미 합산돼 있습니다.</div>
+            <div style={{ fontSize: "0.68rem", color: "var(--color-ink-3)", marginBottom: 8, lineHeight: 1.4 }}>아래 증권사 붙여넣기(서버 스냅샷)와 <b>출처가 다른</b> 직접 입력 보유입니다. 이 계좌에 스냅샷이 있으면 이 보유는 스냅샷 평가액에 이미 포함된 것으로 보고 ETF 합산에서 빼고(연금으로 한 번만 계산), 스냅샷이 없을 때만 ETF로 합산합니다.</div>
             {rows.length === 0 ? (
               <div style={{ fontSize: "0.76rem", color: "var(--color-ink-3)", lineHeight: 1.5 }}>이 계좌로 직접 입력한 ETF·펀드가 없습니다. 아래에서 추가하세요.</div>
             ) : rows.map((r) => (
