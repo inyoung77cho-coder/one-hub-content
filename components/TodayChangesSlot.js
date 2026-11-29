@@ -106,13 +106,17 @@ function Basis({ market, date, now }) {
   return t ? <span className="tcs-asof">{t}</span> : null;
 }
 
-export default function TodayChangesSlot({ trader, operatingUk }) {
+// onBigRows(n): [S51] 하루 메시지 예산 — 첫 화면이 S50 큰 줄 수를 알아야 S51 을 띄울지 정한다.
+//   분해가 끝나야(성공·실패 모두) 부른다. 실패·슬롯 없음 = 0. 표시 동작은 바뀌지 않는다.
+export default function TodayChangesSlot({ trader, operatingUk, onBigRows }) {
   const [res, setRes] = useState(null);       // { r, names } | null(로딩·실패)
+  const [done, setDone] = useState(false);    // [S51] 분해 시도 완료 여부(예산 판정용)
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     let alive = true;
     const run = async () => {
+      if (alive) setDone(false); // [S51] 다시 계산하는 동안은 큰 줄 수를 모름 → 부모가 S51 판정을 미룬다
       try {
         const [etfLive, stockPositions] = await Promise.all([
           fetchLiveEtfKrw(trader).catch(() => null),
@@ -121,9 +125,9 @@ export default function TodayChangesSlot({ trader, operatingUk }) {
         const r = await getDailyDecomposition({ etfLive, stockPositions });
         const names = {};
         (stockPositions || []).forEach((p) => { if (p?.code && p?.name) names[String(p.code).toUpperCase()] = p.name; });
-        if (alive) { setRes(r && r.ok ? { r, names } : null); setNow(Date.now()); }
+        if (alive) { setRes(r && r.ok ? { r, names } : null); setNow(Date.now()); setDone(true); }
       } catch {
-        if (alive) setRes(null); // 실패 → 슬롯 없음(조용히)
+        if (alive) { setRes(null); setDone(true); } // 실패 → 슬롯 없음(조용히)
       }
     };
     run();
@@ -133,6 +137,8 @@ export default function TodayChangesSlot({ trader, operatingUk }) {
   }, [trader]);
 
   const m = res ? buildSlotModel(res.r, operatingUk, res.names) : null;
+  const bigCount = m ? m.big.length : 0;
+  useEffect(() => { if (onBigRows) onBigRows(done ? bigCount : null); }, [done, bigCount, onBigRows]);
   if (!m) return null;
 
   return (

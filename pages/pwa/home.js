@@ -14,7 +14,8 @@ import AppHeader from "../../components/AppHeader";
 import BottomNav from "../../components/BottomNav";
 import LastUpdated from "../../components/LastUpdated";
 import { logInterest } from "../../lib/interestLog"; // [S48-2] 자산군 줄 탭(tap 1) — 화면 변화 없음
-import TodayChangesSlot from "../../components/TodayChangesSlot"; // [S50] 오늘 달라진 것(분해 표시만)
+import TodayChangesSlot, { SLOT_MAX_BIG_ROWS } from "../../components/TodayChangesSlot"; // [S50] 오늘 달라진 것(분해 표시만)
+import EchoSlot from "../../components/EchoSlot"; // [S51] 요즘 안 보신 것(반향실 안전장치)
 
 const uk = (v) => (v == null || !Number.isFinite(Number(v)) ? "—" : `${Number(v).toFixed(2)}억`);
 const num = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -56,6 +57,7 @@ export default function HomeSimplePage() {
   const [invRealtyUk, setInvRealtyUk] = useState(0);
   const [at, setAt] = useState(null);
   const hasData = useRef(false);
+  const [s50Big, setS50Big] = useState(null); // [S51] S50 큰 줄 수(분해 완료 전 null)
 
   const load = useCallback(() => {
     const tr = getTrader();
@@ -181,7 +183,9 @@ export default function HomeSimplePage() {
         ))}
       </nav>
 
-      {status === "ok" && <TodayChangesSlot trader={trader} operatingUk={opUk} />}
+      {status === "ok" && <TodayChangesSlot trader={trader} operatingUk={opUk} onBigRows={setS50Big} />}
+      {/* [S51] 하루 메시지 예산 = S50 큰 줄 수 + S51 노출 수 ≤ 2(SLOT_MAX_BIG_ROWS). S50 이 끝나기 전·큰 줄 2개인 날엔 띄우지 않는다. */}
+      {status === "ok" && s50Big != null && <EchoSlot trader={trader} ledger={L} budgetOk={s50Big + 1 <= SLOT_MAX_BIG_ROWS} />}
 
       <div className="hm-card sub">
         {subRows.map((r) => (r.href ? (
