@@ -13,11 +13,17 @@ import SegTabs from "../../components/shared/SegTabs";
 import SpotOpPanel, { spotStamp, SPOT_BY } from "../../components/input/SpotOpPanel";
 import { REPORT_CATS, weekOf, getNoteForWeek, getRecentWeeks, saveReportNote } from "../../lib/reportNotes";
 import { readExplainCounts, readExplainCache, explainDay } from "../../lib/assetExplain"; // [S54/자산설명] 호출 횟수(본문 없음)
+// [B6/버니] 버니 탭 — 세 카운터·그날 기록을 읽기만(서버 전송 없음·본문 없음)
+import { CHAT_COUNT_KEY, CHAT_DAILY_LIMIT, EXPLAIN_DAILY_LIMIT } from "../../lib/assetExplain";
+import { readDailyCounts, listDays } from "../../lib/buddyStore";
+import { usageToday, usageRows, saidDays, feedbackSummary } from "../../lib/buddyUsage";
+import { getTrader } from "../../lib/trader";
 
 const TABS = [
   { key: "spot", label: "현장 메모" },
   { key: "report", label: "리포트 요점" },
   { key: "needs", label: "사용자 니즈" },
+  { key: "bunny", label: "버니" }, // [B6/버니]
 ];
 // 리포트 요점은 운영자 본인(tenant A) 기록이다 — 운영자 A/B 조회 전환과 무관하게 A 로 고정.
 const OWNER = "A";
@@ -76,6 +82,7 @@ export default function OperatorPage() {
       {tab === 0 && <SpotTab />}
       {tab === 1 && <ReportTab />}
       {tab === 2 && <NeedsTab />}
+      {tab === 3 && <BunnyTab />}
 
       <style jsx>{`
         .m { max-width: 560px; margin: 0 auto; padding: 0 14px 90px; color: var(--color-ink); }
@@ -105,6 +112,99 @@ function ExplainStats() {
     <p style={{ margin: "0 0 10px", fontSize: "var(--fs-1)", color: "var(--color-ink-2)" }}>
       자산 설명(LLM) 호출 — 오늘 {s.today}회 · 최근 7일 {s.week}회{s.state ? ` · 오늘 결과: ${s.state}` : ""} <span style={{ opacity: 0.8 }}>(이 기기 기준 · 본문 저장 안 함)</span>
     </p>
+  );
+}
+
+// ── [B6/버니] 버니 사용 현황 — 횟수·피드백·버니가 말한 것(제목). 이 기기 기록만 읽는다. ──
+//   ★금액 추정 없음 · 비율(%) 없음 · 적중률·점수 없음 · 대화/설명 본문 없음 · 서버로 보내지 않음.
+function BunnyTab() {
+  const [d, setD] = useState(null);
+  const [open, setOpen] = useState({});
+  useEffect(() => {
+    let chat = {};
+    try { chat = JSON.parse(localStorage.getItem(CHAT_COUNT_KEY) || "null") || {}; } catch { chat = {}; }
+    const src = { explain: readExplainCounts() || {}, chat, flow: readDailyCounts() };
+    const days = listDays(getTrader());
+    setD({ today: usageToday(src), rows: usageRows(src), said: saidDays(days), fb: feedbackSummary(days) });
+  }, []);
+  if (!d) return null;
+  const { today, rows, said, fb } = d;
+  const lim = (n, max) => (n >= max ? <b className="hit">한도 도달</b> : null);
+  return (
+    <section>
+      <div className="card">
+        <div className="khead"><span className="k">오늘</span><span className="lock">🔒 이 기기 기준</span></div>
+        <table className="cnt"><tbody>
+          <tr><td>설명 문장</td><td className="n">{today.explain} / {EXPLAIN_DAILY_LIMIT}</td><td>{lim(today.explain, EXPLAIN_DAILY_LIMIT)}</td></tr>
+          <tr><td>대화</td><td className="n">{today.chat} / {CHAT_DAILY_LIMIT}</td><td>{lim(today.chat, CHAT_DAILY_LIMIT)}</td></tr>
+          <tr><td>흐름 정리</td><td className="n">{today.flow}</td><td /></tr>
+        </tbody></table>
+        <p className="sub">KST 자정(한국 시간 0시)에 0으로 초기화됩니다. 흐름 정리는 한도가 없어 횟수만 적습니다. 실패한 호출도 셉니다. 금액은 추정하지 않습니다.</p>
+      </div>
+
+      <div className="card">
+        <div className="k">최근 30일</div>
+        {rows.length ? (
+          <table className="cnt">
+            <thead><tr><th>날짜</th><th>설명</th><th>대화</th><th>흐름</th></tr></thead>
+            <tbody>{rows.map((r) => (
+              <tr key={r.date}><td className="wk">{r.date.slice(5)}</td><td className="n">{r.explain}</td><td className="n">{r.chat}</td><td className="n">{r.flow}</td></tr>
+            ))}</tbody>
+          </table>
+        ) : <p className="sub">최근 30일 호출 기록이 없습니다.</p>}
+        <p className="sub">호출이 없는 날은 줄을 만들지 않습니다. 30일이 지난 기록은 기기에서 지워집니다.</p>
+      </div>
+
+      <div className="card">
+        <div className="k">피드백 · 최근 30일</div>
+        {fb.total ? (
+          <>
+            <p className="fbl">👍 {fb.up} &nbsp; 👎 {fb.down} &nbsp; <span className="sub2">(평가한 건 {fb.rated} / 전체 {fb.total})</span></p>
+            {fb.downs.length > 0 && (
+              <ul className="dl">{fb.downs.map((x, i) => <li key={i}><span className="wk">{x.date.slice(5)}</span> {x.title}</li>)}</ul>
+            )}
+          </>
+        ) : <p className="sub">아직 정리된 흐름이 없습니다.</p>}
+        <p className="sub">'도움이 됐나'를 모은 것이지 '맞았나'가 아닙니다. 사용자 화면에는 보이지 않습니다.</p>
+      </div>
+
+      <div className="card">
+        <div className="k">버니가 말한 것</div>
+        {said.length ? said.map((s) => (
+          <div className="day" key={s.date}>
+            <button type="button" className="dh" aria-expanded={!!open[s.date]} onClick={() => setOpen((o) => ({ ...o, [s.date]: !o[s.date] }))}>
+              <span className="wk">{s.date}</span>
+              <span>{s.quiet ? "짚을 흐름 없음" : `흐름 ${s.titles.length}건`}</span>
+              {!s.quiet && <span className="car">{open[s.date] ? "▴" : "▾"}</span>}
+            </button>
+            {open[s.date] && !s.quiet && (
+              <ul className="tl">{s.titles.map((t, i) => <li key={i}>{t.title}{t.vote === "up" ? " 👍" : t.vote === "down" ? " 👎" : ""}</li>)}</ul>
+            )}
+          </div>
+        )) : <p className="sub">기록이 있는 날이 없습니다.</p>}
+        <p className="sub">제목만 보여줍니다. 대화 본문은 저장하지 않습니다.</p>
+      </div>
+      <style jsx>{`
+        .card { background: var(--color-card); border: 1px solid var(--color-line); border-radius: var(--radius-lg, 14px); padding: 14px; margin-bottom: 12px; }
+        .khead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .k { font-weight: 800; font-size: var(--fs-4, 15px); }
+        .lock { flex: none; font-size: var(--fs-1, 12px); font-weight: 700; color: var(--color-ink-2); background: var(--color-card-soft); border: 1px solid var(--color-line); border-radius: 999px; padding: 3px 9px; white-space: nowrap; }
+        .sub { font-size: var(--fs-1, 12px); color: var(--color-ink-3); margin: 8px 0 0; line-height: 1.5; word-break: keep-all; }
+        .sub2 { font-size: var(--fs-2, 13px); color: var(--color-ink-3); font-weight: 500; }
+        .cnt { width: 100%; border-collapse: collapse; font-size: var(--fs-3, 14px); margin-top: 8px; }
+        .cnt th, .cnt td { text-align: left; padding: 7px 6px; border-top: 1px solid var(--color-line); }
+        .cnt th { font-size: var(--fs-1, 12px); color: var(--color-ink-3); font-weight: 700; border-top: none; }
+        .n { font-variant-numeric: tabular-nums; font-weight: 700; }
+        .hit { color: var(--color-warning-ink); font-size: var(--fs-1, 12px); }
+        .wk { white-space: nowrap; color: var(--color-ink-3); font-variant-numeric: tabular-nums; }
+        .fbl { margin: 8px 0 0; font-size: var(--fs-4, 15px); font-weight: 800; }
+        .dl, .tl { margin: 8px 0 0; padding-left: 18px; font-size: var(--fs-2, 13px); line-height: 1.6; overflow-wrap: anywhere; }
+        .day { border-top: 1px solid var(--color-line); }
+        .day:first-of-type { border-top: none; }
+        .dh { display: flex; gap: 10px; align-items: center; width: 100%; min-height: 44px; background: none; border: 0; padding: 6px 0; text-align: left; font: inherit; color: var(--color-ink); cursor: pointer; }
+        .car { margin-left: auto; color: var(--color-ink-3); }
+      `}</style>
+    </section>
   );
 }
 
