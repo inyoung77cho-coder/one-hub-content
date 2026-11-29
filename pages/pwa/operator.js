@@ -11,6 +11,7 @@ import Link from "next/link";
 import TopNav from "../../components/TopNav";
 import SegTabs from "../../components/shared/SegTabs";
 import SpotOpPanel, { spotStamp, SPOT_BY } from "../../components/input/SpotOpPanel";
+import FieldNotesOp from "../../components/input/FieldNotesOp"; // [S52] 현장 메모(관찰·append-only) — 신고가 입력과 공존
 import { REPORT_CATS, weekOf, getNoteForWeek, getRecentWeeks, saveReportNote } from "../../lib/reportNotes";
 import { readExplainCounts, readExplainCache, explainDay } from "../../lib/assetExplain"; // [S54/자산설명] 호출 횟수(본문 없음)
 // [B6/버니] 버니 탭 — 세 카운터·그날 기록을 읽기만(서버 전송 없음·본문 없음)
@@ -231,6 +232,9 @@ function SpotTab() {
 
   return (
     <section>
+      {/* [S52] 현장 메모(관찰 기록) — 새 저장소 re_field_notes. 아래 신고가(spot_price) 입력은 그대로 둔다. */}
+      <FieldNotesOp />
+
       <div className="card">
         <div className="k">신고가 · 속보 입력</div>
         {/* settings.js 운영자 뷰에 있던 안내 문구 그대로(S47-3: 새로 쓰지 않음) */}

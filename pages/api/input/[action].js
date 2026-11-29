@@ -14,6 +14,9 @@ const MAP = {
   "re-areas": { base: RE, path: "/api/v2/complex-areas", methods: ["GET"], reKey: true },
   "re-add": { base: RE, path: "/api/v2/holdings", methods: ["POST"], reKey: true },
   "re-spot": { base: RE, path: "/api/re/spot", methods: ["GET", "POST"], reKey: true, operator: true },
+  // [S52] 현장 메모(append-only) — 쓰기·숨김은 운영자만(아래 S47-1 규칙이 operator:true 로 그대로 걸린다), 읽기는 로그인 전원.
+  "re-notes": { base: RE, path: "/api/re/field-notes", methods: ["GET", "POST"], reKey: true, operator: true },
+  "re-notes-void": { base: RE, path: "/api/re/field-notes/void", methods: ["POST"], reKey: true, operator: true },
   "stock-search": { base: ENG, path: "/api/stocks/search", methods: ["GET"], pwaKey: true },
   "master-search": { base: ENG, path: "/api/stocks/master-search", methods: ["GET"], pwaKey: true },
   "master-get": { base: ENG, path: "/api/stocks/master-get", methods: ["GET"], pwaKey: true },

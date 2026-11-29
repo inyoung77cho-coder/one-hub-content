@@ -13,6 +13,7 @@ import { ensureDailySnapshot } from "../../lib/dailySnapshot"; // [S22-3] 총자
 import useSwipeTabs from "../../components/shared/useSwipeTabs"; // [S25-5] 분석↔시나리오 스와이프
 import SegTabs from "../../components/shared/SegTabs"; // [S26-5] 공용 세그먼트 탭
 import ReNewHigh from "../../components/ReNewHigh"; // [S28-10] 신고가(없으면 안 뜸)
+import ReFieldNotes from "../../components/ReFieldNotes"; // [S52] 한곳지기 현장 메모(읽기 전용·미확정·없으면 안 뜸)
 import { estimateSellCost, MOVE_COST_DISCLAIMER } from "../../lib/moveCost"; // [S22-9] 갈아타기 거래비용
 import ReIncomeSummaryCard from "../../components/ReIncomeSummaryCard";
 import { markDeleted } from "../../lib/recordSync"; // [C-4] 삭제 시 tombstone(기기 간 삭제 반영)
@@ -360,6 +361,9 @@ export default function RealEstateDashboard() {
         {myProp?.name && brief && !brief.error && (
           <RePositionCard brief={brief} myProp={myProp} dongOf={dongOf} userAvm={userAvm} />
         )}
+
+        {/* [S52] 내 단지 현장 메모 — 실거래선 카드와 분리된 점선 카드. 추세 참고용(자산 평가 미반영). 서버 없음·기록 없음이면 안 뜸. */}
+        <ReFieldNotes complexes={userComplexes} />
 
         {/* [S22-9] 갈아타기 참고 — 내 집을 지금 팔 때 드는 거래비용(중개비·양도세 간이 추정). 유료 후보의 씨앗. */}
         {myProp?.name && (() => {
