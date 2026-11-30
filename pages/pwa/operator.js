@@ -15,7 +15,7 @@ import FieldNotesOp from "../../components/input/FieldNotesOp"; // [S52] 현장 
 import { REPORT_CATS, weekOf, getNoteForWeek, getRecentWeeks, saveReportNote } from "../../lib/reportNotes";
 import { readExplainCounts, readExplainCache, explainDay } from "../../lib/assetExplain"; // [S54/자산설명] 호출 횟수(본문 없음)
 // [B6/버니] 버니 탭 — 세 카운터·그날 기록을 읽기만(서버 전송 없음·본문 없음)
-import { CHAT_COUNT_KEY, CHAT_DAILY_LIMIT, EXPLAIN_DAILY_LIMIT } from "../../lib/assetExplain";
+import { CHAT_COUNT_KEY, CHAT_DAILY_LIMIT, EXPLAIN_DAILY_LIMIT, readChatRejectTotals, CHAT_REJECT_REASONS } from "../../lib/assetExplain"; // [N1/버니] 거절 사유 집계
 import { readDailyCounts, listDays } from "../../lib/buddyStore";
 import { usageToday, usageRows, saidDays, feedbackSummary } from "../../lib/buddyUsage";
 import { getTrader } from "../../lib/trader";
@@ -126,10 +126,12 @@ function BunnyTab() {
     try { chat = JSON.parse(localStorage.getItem(CHAT_COUNT_KEY) || "null") || {}; } catch { chat = {}; }
     const src = { explain: readExplainCounts() || {}, chat, flow: readDailyCounts() };
     const days = listDays(getTrader());
-    setD({ today: usageToday(src), rows: usageRows(src), said: saidDays(days), fb: feedbackSummary(days) });
+    setD({ today: usageToday(src), rows: usageRows(src), said: saidDays(days), fb: feedbackSummary(days), rej: readChatRejectTotals(getTrader()) });
   }, []);
   if (!d) return null;
-  const { today, rows, said, fb } = d;
+  const { today, rows, said, fb, rej } = d;
+  const REJ_KO = { advice: "매매·비중 권유", causal: "출처 없는 원인 단정", unknown_name: "사실표 밖 이름", unknown_number: "사실표 밖 금액·비중", too_long: "너무 김", too_many_sentences: "문장 수 초과", empty: "빈 답" };
+  const rejTotal = CHAT_REJECT_REASONS.reduce((a, k) => a + (Number(rej[k]) || 0), 0);
   const lim = (n, max) => (n >= max ? <b className="hit">한도 도달</b> : null);
   return (
     <section>
@@ -154,6 +156,20 @@ function BunnyTab() {
           </table>
         ) : <p className="sub">최근 30일 호출 기록이 없습니다.</p>}
         <p className="sub">호출이 없는 날은 줄을 만들지 않습니다. 30일이 지난 기록은 기기에서 지워집니다.</p>
+      </div>
+
+      {/* [N1/버니] 대화 답을 후검증에서 접은 사유 — 다음에 무엇을 더 풀지 숫자로 본다(본문 없음·이 기기 기준) */}
+      <div className="card">
+        <div className="k">대화 답 거절 사유 · 최근 30일</div>
+        {rejTotal ? (
+          <table className="cnt"><tbody>
+            {CHAT_REJECT_REASONS.map((k) => (
+              <tr key={k}><td>{REJ_KO[k]}</td><td className="n">{Number(rej[k]) || 0}</td></tr>
+            ))}
+            <tr><td><b>합계</b></td><td className="n">{rejTotal}</td></tr>
+          </tbody></table>
+        ) : <p className="sub">최근 30일 동안 접힌 답이 없습니다.</p>}
+        <p className="sub">답 본문은 저장하지 않고 사유 코드만 셉니다. 질문 자체가 매매를 묻는 경우(엔진을 부르지 않음)는 여기 들어가지 않습니다.</p>
       </div>
 
       <div className="card">

@@ -7,7 +7,8 @@
 //       [다시] = 분해를 다시 돌리고 오늘 캐시를 다시 검증한다. 같은 날 설명 LLM 을 두 번 부르지 않는다(하루 1회 유지).
 //   하루 한 번: 그날(KST) 처음 열 때만 한마디. 두 번째부터는 회색 접힘 + 정해진 문구.
 //   동의: /pwa/buddy 의 동의 상태(lib/buddyStore getConsent)를 그대로 쓴다. 동의 전에는 한 줄 안내만 — 버니 서버 호출 없음.
-//   대화: /api/ops/buddy/chat(research:false) · 답은 validateChat 후검증(걸리면 정해진 문장) · 하루 20회(별도 키).
+//   대화: /api/ops/buddy/chat(research:true — [N1] 조사 작업 → /job 폴링) · 답은 validateChat 후검증 · 하루 20회(별도 키).
+//     [N1] 출처(최대 3)·근거 꼬리표를 답 아래에 · '버니 판단'이면 '버니 생각:' · 엔진에 닿은 질문만 1회로 센다.
 //     ★대화 본문은 이 컴포넌트 메모리에만 — localStorage·서버·콘솔에 남기지 않는다.
 //   읽어 주기: 탭 안에서 Audio 요소 하나를 만들고 이후 src 만 바꾼다(iOS). 자동 재생 없음.
 //   음성 입력·온보딩 대화는 없다(B2).
@@ -22,11 +23,12 @@ import {
   readExplainCache, requestExplainOnce, validateExplain, explainRetriable,
   validateChat, chatReplyFor, CHAT_REPLY_ADVICE, CHAT_ADVICE_Q,
   readChatCount, bumpChatCount, CHAT_DAILY_LIMIT, CHAT_LIMIT_TEXT,
+  bumpChatReject, // [N1/버니] 거절 사유 집계(본문 없음)
 } from "../lib/assetExplain";
 import { BUNNY_TEXT, quietLine, seenToday, markSeen, movementText, buildChatFacts, suggestChips,
   readTodayFlow, flowKey, flowVote, toggleFlowVote, addFlowNote, flowTopicPayload, flowTopicText,
   FLOW_QUIET_TEXT, FLOW_CHIPS } from "../lib/bunnyHome"; // [B3/버니] 흐름 helpers
-import { useBuddyRun, errKo } from "../lib/buddyRun"; // [B5/버니] 생성 공용 훅(/pwa/buddy 와 같은 것)
+import { useBuddyRun, errKo, waitJob } from "../lib/buddyRun"; // [B5/버니] 생성 공용 훅(/pwa/buddy 와 같은 것) · [N1] 대화 조사 작업 기다리기
 import { RUN_TEXT } from "../lib/bunnyVoice"; // [B5/버니] 한 인격 — 정리 문구는 /pwa/buddy 와 같은 말
 import { getSyncState, SYNC_EVENT } from "../lib/syncManager"; // [B2/버니] 동기화 전에는 묻지 않는다(읽기만)
 import { parseAmountKo, fmtAmountKo } from "../lib/parseAmountKo"; // [B2/버니] 금액은 코드로만 읽는다
@@ -76,6 +78,9 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
   const [talking, setTalking] = useState(false);
   const [audioErr, setAudioErr] = useState(false);
   const factsRef = useRef(null);                  // 펼친 동안 쓰는 buddyFacts(메모리)
+  const [stage, setStage] = useState("");         // [N1/버니] 조사 중 말풍선 — 엔진이 주는 stage 그대로
+  const aliveRef = useRef(true);                  // [N1/버니] 화면을 떠나면 조사 기다리기를 멈춘다
+  useEffect(() => () => { aliveRef.current = false; }, []);
   // [B3/버니] 오늘의 흐름 — /pwa/buddy 가 저장한 그날 결과를 읽기만(생성·LLM 없음). 펼칠 때 다시 읽는다.
   const [flow, setFlow] = useState({ date: "", state: "none", topics: [], feedback: {} });
   const [selFlow, setSelFlow] = useState(null);   // 고른 흐름 순번
@@ -183,18 +188,49 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
         ? buildChatFacts("", factsRef.current, null, { text: flowTopicText(flowT), names: flowT.related || [] })
         : buildChatFacts(movement, factsRef.current, facts54);
       const topic = flowT ? flowTopicPayload(flowT) : { title: "오늘 자산 움직임 사실표", fact: movement.slice(0, 800) };
+      const failMsg = (code) => ({ who: "bunny", text: code === "busy" ? BUNNY_TEXT.chatBusy : code === "llm_unavailable" ? errKo(code) : BUNNY_TEXT.chatFailed, retryQ: q, retryT: flowT });
+      setStage("조사 요청 중");
+      // [N1/버니] 모든 질문을 조사(research:true)로 — 엔진이 작업(job_id)을 주면 buddyRun.waitJob 으로 기다린다.
+      let r, j;
+      try {
+        r = await fetch("/api/ops/buddy/chat", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ facts: factsRef.current, topic, history, question: q, research: true }),
+        });
+        j = await r.json().catch(() => null);
+      } catch { setMsgs((cur) => [...cur, failMsg("network")]); return; }
+      const code = j && typeof j.error === "string" ? j.error : null;
+      // ★횟수는 fetch 뒤에 — 엔진이 질문을 받아들였을 때(r.ok)만 1회. 실패(엔진 미도달 PRE_UPSTREAM_ERRORS·엔진 503·busy·네트워크)는
+      //   한도를 깎지 않는다(N1-1). 조사 작업이 그 뒤 실패해도 이미 받아들여진 질문이라 1회로 둔다. 폴링·이어받기는 세지 않는다.
+      if (!r.ok) { setMsgs((cur) => [...cur, failMsg(code || (r.status === 429 ? "busy" : `http_${r.status}`))]); return; }
       setCount(bumpChatCount());
-      const r = await fetch("/api/ops/buddy/chat", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ facts: factsRef.current, topic, history, question: q, research: false }),
-      });
-      const d = r.ok ? await r.json().catch(() => null) : null;
-      if (!d || typeof d.answer !== "string") { setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q, retryT: flowT }]); return; }
-      const v = validateChat(d.answer, chatFacts); // ★후검증 — 걸리면 정해진 문장(버린 답은 어디에도 남기지 않는다)
-      setMsgs((cur) => [...cur, v.ok ? { who: "bunny", text: v.text } : { who: "bunny", text: chatReplyFor(v.reason), fixed: true }]);
+      let d = j;
+      if (j && j.job_id) {
+        const w = await waitJob(j.job_id, { onStage: (s) => setStage(s), alive: () => aliveRef.current });
+        if (!w.ok) { if (aliveRef.current) setMsgs((cur) => [...cur, failMsg(w.error)]); return; }
+        d = w.result;
+      }
+      if (!d || typeof d.answer !== "string") { setMsgs((cur) => [...cur, failMsg("bad_answer")]); return; }
+      const sources = (Array.isArray(d.sources) ? d.sources : []).filter((s) => s && (s.title || s.url)).slice(0, 3);
+      const basis = typeof d.basis === "string" ? d.basis : "";
+      const v = validateChat(d.answer, chatFacts, { sources, basis }); // ★후검증 — 걸리면 정해진 문장(버린 답은 어디에도 남기지 않는다)
+      if (!v.ok) {
+        bumpChatReject(v.reason, trader); // 사유 코드만 센다(본문 없음)
+        setMsgs((cur) => [...cur, v.reason === "advice"
+          ? { who: "bunny", text: chatReplyFor(v.reason), fixed: true }
+          : { who: "bunny", text: chatReplyFor(v.reason), fixed: true, retryQ: q, retryT: flowT }]);
+        return;
+      }
+      // [N1/버니] 조사하고도 못 찾았으면 엔진 답('찾지 못했습니다' + 무엇을 찾아봤는지)을 그대로 보이고 '찾아볼까요?'를 단다.
+      //   엔진이 can_research + research_hint 를 준 경우(조사 아닌 응답)도 같은 버튼 — 누르면 그 힌트로 조사 1회(한도 1 소모).
+      const notFound = /찾지 못했습니다/.test(v.text);
+      const hint = d.can_research && d.research_hint ? String(d.research_hint) : notFound ? q : "";
+      setMsgs((cur) => [...cur, {
+        who: "bunny", text: (basis === "버니 판단" ? "버니 생각: " : "") + v.text, basis, sources, askQ: hint || "",
+      }]);
     } catch {
       setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q, retryT: flowT }]);
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setStage(""); }
   }, [busy, msgs, trader, model, operatingUk, facts54]);
 
   if (!isOp) return null; // 운영자 아님(또는 판정 전) — 아예 없음
@@ -312,12 +348,28 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
           </div>
           <div className="hb-msgs" aria-live="polite">
             {msgs.map((m, i) => (
-              <p key={i} className={`hb-bub ${m.who}${m.fixed ? " fixed" : ""}`}>
-                {m.text}
-                {m.retryQ && <button type="button" className="hb-b in" onClick={() => send(m.retryQ, m.retryT || null)}>다시</button>}
-              </p>
+              <div key={i} className="hb-mw">
+                <p className={`hb-bub ${m.who}${m.fixed ? " fixed" : ""}`}>
+                  {m.text}
+                  {m.retryQ && <button type="button" className="hb-b in" onClick={() => send(m.retryQ, m.retryT || null)}>다시</button>}
+                </p>
+                {/* [N1/버니] 근거 꼬리표 + 출처(최대 3) — 엔진이 준 url 만 링크(PWA 가 url 을 만들거나 고치지 않는다), url 빈 것은 제목만 */}
+                {m.who === "bunny" && m.sources && (
+                  <p className="hb-src">
+                    <span className="hb-tag">{m.sources.length ? (m.basis || "출처") : BUNNY_TEXT.noSource}</span>
+                    {m.sources.map((s, k) => (
+                      /^https?:\/\//.test(String(s.url || ""))
+                        ? <a key={k} href={s.url} target="_blank" rel="noopener noreferrer nofollow" className="hb-sl">{s.title || s.url}</a>
+                        : <span key={k} className="hb-sl">{s.title}</span>
+                    ))}
+                  </p>
+                )}
+                {m.askQ && (
+                  <button type="button" className="hb-chip" disabled={busy} onClick={() => send(m.askQ)}>{BUNNY_TEXT.askResearch}</button>
+                )}
+              </div>
             ))}
-            {busy && <p className="hb-bub bunny wait">…</p>}
+            {busy && <p className="hb-bub bunny wait" role="status">{stage ? `버니가 ${stage}…` : "…"}</p>}
           </div>
           <form className="hb-in" onSubmit={(e) => { e.preventDefault(); send(input); }}>
             <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="버니에게 물어보기" maxLength={600} aria-label="버니에게 물어보기" />
@@ -491,6 +543,12 @@ const STYLE = css`
   .hb-fn { margin: 0; font-size: var(--fs-1); color: var(--ob-ink); }
   .hb :global(a.hb-chip) { text-decoration: none; display: inline-block; } /* [B2/버니] 링크 칩(계좌 연결·직접 입력) */
   .hb-msgs { display: flex; flex-direction: column; gap: 5px; }
+  .hb-mw { display: flex; flex-direction: column; gap: 3px; } /* [N1/버니] 말풍선 + 출처 줄 묶음 */
+  .hb-src { align-self: flex-start; max-width: 88%; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: var(--fs-1); line-height: 1.4; color: var(--color-ink-3); }
+  .hb-tag { flex: none; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--color-line); background: var(--color-card-soft); color: var(--color-ink-2); font-weight: 700; }
+  .hb-sl { overflow-wrap: anywhere; color: var(--color-ink-3); }
+  a.hb-sl { color: var(--color-primary); text-decoration: underline; }
+  .hb-mw > .hb-chip { align-self: flex-start; }
   .hb-bub { margin: 0; max-width: 88%; padding: 6px 10px; border-radius: 12px; font-size: var(--fs-2); line-height: 1.45; overflow-wrap: anywhere; }
   .hb-bub.bunny { align-self: flex-start; background: var(--ob-soft); color: var(--ob-ink); }
   .hb-bub.bunny.fixed { border: 1px dashed var(--ob); }
