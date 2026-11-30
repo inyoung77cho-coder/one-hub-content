@@ -781,6 +781,41 @@ export default function PWADashboard({ latestReport }) {
     finally { setActingCode(null); }
   }, [trader, pendingList, codeNameMap]);
 
+  // [T1/알림] 일괄 승인 — 텔레그램 승인 버튼이 막혀(봇 차단) 승인을 PWA 로 옮긴다. 기존 approve-pending / queue-pending 을
+  //   건마다 그대로 부른다(새 엔진 로직 없음). ★되돌릴 수 없는 동작 — 누르기 전에 건수·금액 합계를 보여 주고 한 번 확인받는다.
+  //   금액 = 수량×가격이 둘 다 있는 건만 합산. 수량·가격을 모르는 건은 '금액 미확인 N건'으로 따로 적는다(추정하지 않는다).
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const approveAll = useCallback(async () => {
+    const targets = pendingList.filter((p) => p.status !== 'queued');
+    if (!targets.length || bulkBusy) return;
+    let sum = 0, unknown = 0;
+    targets.forEach((p) => { const q = Number(p.qty), pr = Number(p.price); if (q > 0 && pr > 0) sum += q * pr; else unknown += 1; });
+    const market = isMarketHoursKST();
+    const ok = window.confirm(
+      `${targets.length}건을 ${market ? '모두 승인' : '다음 영업일 09:00 예약 승인'}합니다.\n` +
+      `금액 합계 약 ${Math.round(sum).toLocaleString()}원` + (unknown ? ` (금액 미확인 ${unknown}건 제외)` : '') + `\n` +
+      `${market ? '승인하면 주문이 나갑니다. 되돌릴 수 없습니다.' : '09:00 자동 릴리스 — 유효 신호만 체결'}\n계속할까요?`);
+    if (!ok) return;
+    setBulkBusy(true); setPendingError(null);
+    let done = 0, failed = 0;
+    for (const p of targets) {
+      try {
+        const res = await fetch(market ? '/api/approve-pending' : '/api/queue-pending', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: p.code, trader }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (d.ok) {
+          done += 1;
+          recordDecision({ code: p.code, name: codeNameMap[String(p.code)] || p.name, entry: Number(p.current_price ?? p.price) || null, decision: 'take', trader });
+          if (market) { logInterest('act', 'stock', p.code, trader); setPendingList((prev) => prev.filter((x) => x.code !== p.code)); }
+          else setPendingList((prev) => prev.map((x) => (x.code === p.code ? { ...x, status: 'queued', scheduled_at: d.scheduled_at } : x)));
+        } else failed += 1;
+      } catch (e) { failed += 1; }
+    }
+    if (failed) setPendingError(`일괄 처리: ${done}건 완료 · ${failed}건 실패 — 실패한 건은 목록에 남아 있습니다.`);
+    setBulkBusy(false);
+  }, [pendingList, bulkBusy, trader, codeNameMap]);
+
   // [나 vs AI] 추천 카드에서 직접 판단 기록 — 후보엔 가격 필드가 없으므로 현재가를 조회해 진입가로 저장
   const logDecision = useCallback(async (code, name, decision, priceHint) => {
     // [S20-2] 기록도 한글명으로 — 종목코드 매핑이 있으면 교체(영문으로 기록 남지 않게).
@@ -1719,6 +1754,12 @@ export default function PWADashboard({ latestReport }) {
                   <span className="approve-title">🤝 AI 매매 제안 · 승인 대기 <b>{pendingList.length}건</b></span>
                   {!isMarketHoursKST() && <span className="approve-off">{getKrxSession().label} · 예약 승인</span>}
                 </div>
+                {/* [T1/알림] 일괄 승인 — 누르면 건수·금액 합계 확인창이 먼저 뜬다 */}
+                {pendingList.filter((p) => p.status !== 'queued').length > 1 && (
+                  <button className="pending-btn approve" style={{ width: '100%', marginBottom: 10 }} disabled={bulkBusy || !!actingCode} onClick={approveAll}>
+                    {bulkBusy ? '처리 중...' : `✅ ${pendingList.filter((p) => p.status !== 'queued').length}건 ${isMarketHoursKST() ? '모두 승인' : '모두 예약 승인'}`}
+                  </button>
+                )}
                 <div className="pending-list">
                   {pendingList.map((p) => {
                     const rr = (p.price > 0 && p.target > 0 && p.stop_loss > 0)

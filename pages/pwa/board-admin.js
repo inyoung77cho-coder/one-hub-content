@@ -365,6 +365,12 @@ function NewsCard({ item, onSave, onHide }) {
       <div className="meta">{item.status === "draft" ? "🕓 초안" : item.status === "hidden" ? "🚫 내려짐" : "✅ 게시됨"} · {String(item.created_at || "").slice(0, 16).replace("T", " ")} · {item.daily_no || `id ${item.id}`}</div>
       <div className="acts">
         <button className="del" onClick={onHide}>화면에서 내리기</button>
+        {/* [T1/알림] 초안 한 번에 게시 — 텔레그램 '게시' 버튼 대체. 기존 /api/ops/news POST(status) 그대로 · 고친 내용도 함께 저장 */}
+        {item.status === "draft" && (
+          <button className="save" onClick={() => { if (window.confirm("이 뉴스를 '오늘' 화면에 게시할까요?")) onSave({ category: f.category, headline: f.headline, summary_md: f.summary_md, importance: Number(f.importance), pinned: f.pinned, status: "published" }); }}>
+            ✅ 게시
+          </button>
+        )}
         <button className="save" disabled={!dirty}
           onClick={() => onSave({ category: f.category, headline: f.headline, summary_md: f.summary_md, importance: Number(f.importance), pinned: f.pinned, status: f.status })}>
           {dirty ? "저장" : "변경 없음"}
