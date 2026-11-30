@@ -19,6 +19,8 @@ export default function BoardAdmin() {
   const [users, setUsers] = useState(null);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");
+  // [2026-12-01] 뉴스 탭 상단 '새 뉴스 등록' 폼 — 기본은 펼침(운영자가 바로 입력), 목록만 볼 때 접는다.
+  const [showNew, setShowNew] = useState(true);
   // [보안 강화] 이 페이지는 middleware(ADMIN_ONLY_PAGES)가 1차로 막지만, 지인 계정이 탭 UI를
   //   본 사례가 보고돼 방어를 이중화한다 — 클라이언트도 /api/auth/me로 role을 직접 확인하기
   //   전까지는 탭·버튼 등 어떤 화면도 그리지 않는다(서버 응답을 신뢰, 클라 판단 없음).
@@ -123,6 +125,22 @@ export default function BoardAdmin() {
     else flash("저장 실패: " + (d.error || ""));
   }
 
+  // [2026-12-01] 새 뉴스 등록 — id 없이 POST하면 서버가 엔진의 생성 경로로 넘긴다.
+  //   실패 사유(엔진 미지원 등)는 폼 안에 그대로 보여 준다(토스트로 흘리면 원인을 못 본다).
+  async function createNews(payload) {
+    try {
+      const r = await fetch("/api/ops/news", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      if (d.ok) { flash("새 뉴스를 등록했습니다 · '오늘' 페이지에 반영"); loadNews(); return null; }
+      return d.error || "등록 실패";
+    } catch (e) {
+      return "네트워크 오류: " + (e?.message || e);
+    }
+  }
+
   async function hideNews(id, label) {
     if (!window.confirm(`"${label}"\n'오늘' 화면에서 내립니다(되돌릴 수 있음). 계속할까요?`)) return;
     await saveNews(id, { status: "hidden" });
@@ -198,6 +216,13 @@ export default function BoardAdmin() {
 
       {tab === "news" && (
         <div className="ba-list">
+          {/* [2026-12-01] 텔레그램 없이 웹에서 새 뉴스 등록 — 목록 위에 둔다(등록이 먼저, 확인이 다음) */}
+          <div className="newnews">
+            <button className="nn-toggle" onClick={() => setShowNew((v) => !v)} aria-expanded={showNew}>
+              ➕ 새 뉴스 등록 <span className="nn-caret">{showNew ? "접기 ▴" : "펼치기 ▾"}</span>
+            </button>
+            {showNew && <NewNewsForm onCreate={createNews} />}
+          </div>
           {news === null ? <div className="ba-empty">불러오는 중…</div>
             : news.length === 0 ? <div className="ba-empty">게시된 뉴스가 없습니다.</div>
             : news.map((it) => (
@@ -235,6 +260,9 @@ export default function BoardAdmin() {
         .ba-err { background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; padding: 12px 14px; border-radius: var(--radius-sm); font-size: var(--fs-4); margin-bottom: 14px; }
         .ba-list { display: grid; gap: 14px; }
         .ba-empty { text-align: center; color: #94A3B8; padding: 40px 0; font-size: var(--fs-4); }
+        .newnews { background: var(--color-card); border: 1px solid #E1E9F5; border-radius: var(--radius-md); padding: 6px 16px 16px; box-shadow: 0 6px 20px rgba(31,63,120,.06); }
+        .newnews .nn-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: none; border: none; padding: 12px 0 10px; font-family: inherit; font-size: var(--fs-4); font-weight: 800; color: #12213B; cursor: pointer; }
+        .newnews .nn-caret { font-size: var(--fs-2); font-weight: 700; color: #64748B; }
         .ba-toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: #12213B; color: var(--color-on-primary);
           padding: 11px 20px; border-radius: 999px; font-size: var(--fs-4); font-weight: 700; box-shadow: 0 8px 24px rgba(0,0,0,.25); z-index: 50; }
       `}</style>
@@ -252,6 +280,83 @@ function Field({ label, children }) {
         .fld > span { font-size: var(--fs-2); font-weight: 800; color: #8A99B0; letter-spacing: .3px; }
       `}</style>
     </label>
+  );
+}
+
+// [2026-12-01] 새 뉴스 등록 폼 — 항목 이름·기본값은 NewsCard(수정 폼)와 맞춘다.
+//   onCreate(payload) 는 성공 시 null, 실패 시 사유 문자열을 돌려준다.
+function NewNewsForm({ onCreate }) {
+  const EMPTY = { category: "markets", headline: "", summary_md: "", importance: 3, pinned: false, status: "published" };
+  const [f, setF] = useState(EMPTY);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
+  const setBool = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.checked }));
+
+  async function submit() {
+    if (!f.headline.trim()) { setMsg("헤드라인을 입력해 주세요."); return; }
+    const label = f.status === "published" ? "'오늘' 화면에 바로 게시" : "초안으로 저장(비공개)";
+    if (!window.confirm(`새 뉴스를 ${label}할까요?`)) return;
+    setBusy(true); setMsg("");
+    const error = await onCreate({
+      category: f.category, headline: f.headline.trim(), summary_md: f.summary_md,
+      importance: Number(f.importance), pinned: f.pinned, status: f.status,
+    });
+    setBusy(false);
+    if (error) { setMsg(error); return; }
+    setF(EMPTY);
+  }
+
+  return (
+    <div className="nn-form">
+      <div className="row3">
+        <Field label="섹션">
+          <select value={f.category} onChange={set("category")}>
+            {NEWS_CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="영향도(1~5)">
+          <select value={f.importance} onChange={set("importance")}>
+            {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </Field>
+        <Field label="게시 상태">
+          <select value={f.status} onChange={set("status")}>
+            <option value="published">게시됨</option>
+            <option value="draft">초안(비공개)</option>
+          </select>
+        </Field>
+      </div>
+      <Field label="헤드라인">
+        <input value={f.headline} onChange={set("headline")} placeholder="예: 외국인 2.88조 순매수…코스피 6%대 급등" maxLength={200} />
+      </Field>
+      <Field label="본문 — [기사요약]/[영향도] 형식 권장(불릿 -로 시작)">
+        <textarea rows={5} value={f.summary_md} onChange={set("summary_md")}
+          placeholder={"[기사요약]\n- \n[영향도]\n- 영향도: 85"} />
+      </Field>
+      <label className="pin"><input type="checkbox" checked={f.pinned} onChange={setBool("pinned")} /> 상단 고정</label>
+      {msg && <div className="nn-err">{msg}</div>}
+      <div className="acts">
+        <button className="del" onClick={() => { setF(EMPTY); setMsg(""); }} disabled={busy}>입력 지우기</button>
+        <button className="save" onClick={submit} disabled={busy || !f.headline.trim()}>
+          {busy ? "등록 중…" : "등록"}
+        </button>
+      </div>
+      <style jsx>{`
+        .nn-form { display: grid; gap: 12px; padding: 4px 2px 2px; }
+        .nn-form input, .nn-form select, .nn-form textarea { width: 100%; box-sizing: border-box; border: 1px solid #DDE6F3;
+          border-radius: var(--radius-sm); padding: 9px 11px; font-size: var(--fs-4); font-family: inherit; color: #12213B; background: var(--color-card); }
+        .nn-form textarea { resize: vertical; line-height: 1.55; }
+        .nn-form input:focus, .nn-form select:focus, .nn-form textarea:focus { outline: 2px solid #2F6BFF; outline-offset: 0; border-color: #2F6BFF; }
+        .pin { display: flex; align-items: center; gap: 6px; font-size: var(--fs-3); font-weight: 700; color: #475569; }
+        .pin input { width: auto; }
+        .nn-err { background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; padding: 10px 12px; border-radius: var(--radius-sm); font-size: var(--fs-3); line-height: 1.55; }
+        .acts { display: flex; justify-content: space-between; gap: 10px; }
+        .acts .del { background: var(--color-card); border: 1px solid #FBC9C9; color: #DC2626; font-weight: 800; font-size: var(--fs-3); padding: 9px 14px; border-radius: var(--radius-sm); cursor: pointer; }
+        .acts .save { background: #2F6BFF; border: none; color: var(--color-on-primary); font-weight: 800; font-size: var(--fs-3); padding: 9px 20px; border-radius: var(--radius-sm); cursor: pointer; }
+        .acts .save:disabled, .acts .del:disabled { background: #C7D4EC; border-color: #C7D4EC; color: #fff; cursor: default; }
+      `}</style>
+    </div>
   );
 }
 
