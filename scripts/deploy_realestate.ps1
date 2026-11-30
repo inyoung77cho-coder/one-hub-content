@@ -4,14 +4,15 @@
 #     매매봇(onehub·onehub-b)·onehub-api 를 재시작한다. 이 스크립트는 onehub-realestate 하나만 재시작한다.
 #   ★ 정본은 이 파일(one-hub-content/scripts/)이다. git 이 관리한다.
 #
-#   :5002 서버 코드는 git 이 아니다(서버 /home/ubuntu/one-hub/real_estate/api 가 정본, 로컬 사본은 부분적).
+#   :5002 서버 코드는 git 이 아니다(서버 /home/ubuntu/one-hub/real_estate/api 가 정본).
+#   로컬 사본 = D:\onehub\real_estate (2026-11-30 서버 기준 통일 — api/·scripts/·pwa/ 구조 그대로). 고치기 전에 서버에서 다시 받는다.
 #   그래서 auto_trade 의 '장중 차단'·'git 스냅샷' 대신 아래 두 관문을 둔다:
 #     - 덮어쓰기 차단: 서버 파일이 내가 받아 고친 판(예상 sha256)과 다르면 멈춘다(그사이 서버가 바뀜).
 #     - DB 백업: apartment.db·accounts.db(user_state = 모든 사용자 자산 동기화)를 배포 전에 온라인 백업.
 #
 #   사용 예(S52):
 #     .\scripts\deploy_realestate.ps1 `
-#       -Files D:\onehub\re_server\re_field_notes_endpoints.py, D:\onehub\re_server\main.py `
+#       -Files D:\onehub\real_estate\api\re_field_notes_endpoints.py, D:\onehub\real_estate\api\main.py `
 #       -Expect "main.py=05ef5dc1f1ad18fa50a1250489e92c8d5f08e7064fe37ca19c7b6b13577452cc" `
 #       -Check "/api/re/field-notes"
 #   -Files  : 올릴 파일들(api/ 바로 아래로 간다). 새 모듈을 먼저, main.py 를 마지막에 적는다(그 순서로 올린다).
