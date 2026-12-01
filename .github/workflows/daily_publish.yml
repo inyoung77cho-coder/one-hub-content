@@ -1,16 +1,25 @@
 ﻿name: ONE-HUB Daily Report Publish
 
+# [C1/리포트] 2026-12-01 — 데일리 리포트 정본은 EC2 16:40 자동 업로드 하나로 한다(대표 결정).
+#  1) schedule 삭제 — GitHub 스케줄은 수 시간 밀려(07:30 UTC 의도 → 20:25 UTC 발화) EC2 정본과 번갈아 덮어썼다.
+#     이 워크플로는 과거 날짜 보정·재생성용 수동 실행(workflow_dispatch)만 남긴다. report_date 필수.
+#  2) 일지 수집 실패 시 stub 리포트를 만들지 않고 실패로 끝낸다(allow_stub=true 수동 실행만 예외).
+#  3) 텔레그램 → Discord 웹훅(#trading 성공 / #ops 실패). 실패를 삼키지 않는다. 웹훅 URL 은 출력하지 않는다.
+# 필요한 GitHub Secrets: CLAUDE_API_KEY, EC2_HOST, EC2_SSH_KEY, DISCORD_WEBHOOK_TRADING, DISCORD_WEBHOOK_OPS
+
 on:
-  schedule:
-    - cron: "30 7 * * 1-5"
   workflow_dispatch:
     inputs:
       report_date:
-        description: "Report date YYYY-MM-DD"
-        required: false
-        default: ""
+        description: "Report date YYYY-MM-DD (필수 — 비우면 '오늘' 미완성 리포트가 생긴다)"
+        required: true
       dry_run:
         description: "DRY RUN"
+        type: boolean
+        required: false
+        default: false
+      allow_stub:
+        description: "일지가 없어도 stub 리포트를 게시(권장하지 않음)"
         type: boolean
         required: false
         default: false
@@ -41,53 +50,77 @@ jobs:
 
       - name: Set date
         id: date
+        env:
+          INPUT_DATE: ${{ github.event.inputs.report_date }}
         run: |
-          if [ -n "${{ github.event.inputs.report_date }}" ]; then
-            REPORT_DATE="${{ github.event.inputs.report_date }}"
-          else
-            REPORT_DATE=$(TZ="Asia/Seoul" date "+%Y-%m-%d")
+          if ! [[ "$INPUT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error::report_date 는 YYYY-MM-DD 형식이어야 합니다"
+            exit 1
           fi
-          echo "report_date=$REPORT_DATE" >> "$GITHUB_OUTPUT"
+          echo "report_date=$INPUT_DATE" >> "$GITHUB_OUTPUT"
 
       - name: Fetch journal from EC2
+        id: fetch
         env:
           SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_KEY }}
           EC2_HOST: ${{ secrets.EC2_HOST }}
+          REPORT_DATE: ${{ steps.date.outputs.report_date }}
         run: |
-          mkdir -p ~/.ssh
+          echo "journal=missing" >> "$GITHUB_OUTPUT"
+          if [ -z "$SSH_PRIVATE_KEY" ] || [ -z "$EC2_HOST" ]; then
+            echo "::warning::EC2_SSH_KEY / EC2_HOST 시크릿이 없어 일지를 가져오지 못했습니다"
+            exit 0
+          fi
+          mkdir -p ~/.ssh "$HOME/one_hub_journals"
           echo "$SSH_PRIVATE_KEY" > ~/.ssh/ec2_key.pem
           chmod 600 ~/.ssh/ec2_key.pem
-          REPORT_DATE="${{ steps.date.outputs.report_date }}"
-          mkdir -p $HOME/one_hub_journals
-          scp -i ~/.ssh/ec2_key.pem -o StrictHostKeyChecking=no -o ConnectTimeout=30 "${EC2_USER}@${EC2_HOST}:${JOURNAL_REMOTE_PATH}/${REPORT_DATE}.md" "$HOME/one_hub_journals/${REPORT_DATE}.md" 2>/dev/null || echo "No EC2 journal - stub mode"
-          scp -i ~/.ssh/ec2_key.pem -o StrictHostKeyChecking=no -o ConnectTimeout=30 "${EC2_USER}@${EC2_HOST}:/home/ubuntu/trading.db" "$HOME/trading.db" 2>/dev/null || echo "No DB - using defaults"
+          if OUT=$(scp -i ~/.ssh/ec2_key.pem -o StrictHostKeyChecking=no -o ConnectTimeout=30 \
+                "${EC2_USER}@${EC2_HOST}:${JOURNAL_REMOTE_PATH}/${REPORT_DATE}.md" \
+                "$HOME/one_hub_journals/${REPORT_DATE}.md" 2>&1); then
+            echo "journal=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::일지 수집 실패(${REPORT_DATE}.md): ${OUT}"
+          fi
+          if ! OUT=$(scp -i ~/.ssh/ec2_key.pem -o StrictHostKeyChecking=no -o ConnectTimeout=30 \
+                "${EC2_USER}@${EC2_HOST}:/home/ubuntu/trading.db" "$HOME/trading.db" 2>&1); then
+            echo "::warning::trading.db 복사 실패 — DB 없이 생성: ${OUT}"
+          fi
+
+      - name: Fail if journal missing
+        if: ${{ steps.fetch.outputs.journal != 'ok' && github.event.inputs.allow_stub != 'true' }}
+        env:
+          REPORT_DATE: ${{ steps.date.outputs.report_date }}
+        run: |
+          echo "::error::${REPORT_DATE} 일지가 없어 리포트를 만들지 않습니다(stub 게시 금지). 강제하려면 allow_stub=true 로 수동 실행"
+          exit 1
 
       - name: Generate report
         env:
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+          REPORT_DATE: ${{ steps.date.outputs.report_date }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
-          REPORT_DATE="${{ steps.date.outputs.report_date }}"
           ARGS="--date $REPORT_DATE"
-          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+          if [ "$DRY_RUN" = "true" ]; then
             ARGS="$ARGS --dry-run"
           fi
           python daily_report_generator.py $ARGS
 
       - name: Verify file
+        env:
+          REPORT_DATE: ${{ steps.date.outputs.report_date }}
         run: |
-          REPORT_DATE="${{ steps.date.outputs.report_date }}"
-          if [ -f "content/daily/${REPORT_DATE}.md" ]; then
-            echo "OK"
-            head -20 "content/daily/${REPORT_DATE}.md"
-          else
-            echo "FAIL"
+          if [ ! -f "content/daily/${REPORT_DATE}.md" ]; then
+            echo "::error::리포트 파일 없음: content/daily/${REPORT_DATE}.md"
             exit 1
           fi
+          head -20 "content/daily/${REPORT_DATE}.md"
 
       - name: Commit and push
         if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          REPORT_DATE: ${{ steps.date.outputs.report_date }}
         run: |
-          REPORT_DATE="${{ steps.date.outputs.report_date }}"
           git config user.name "ONE-HUB Bot"
           git config user.email "bot@one-hub.io"
           git stash push -u -m "daily-report-wip" || true
@@ -103,19 +136,43 @@ jobs:
             git push origin main
           fi
 
-      - name: Telegram notify
+      # ── Discord 알림(#trading): 실패를 삼키지 않는다 — 여기서 실패하면 워크플로도 실패 ──
+      - name: Discord notify
         if: ${{ github.event.inputs.dry_run != 'true' }}
         env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_TRADING }}
+          REPORT_DATE: ${{ steps.date.outputs.report_date }}
         run: |
-          curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="$CHAT_ID" -d text="ONE-HUB Daily ${{ steps.date.outputs.report_date }} published" --max-time 10 || echo "Telegram skipped"
+          if [ -z "$WEBHOOK" ]; then
+            echo "::error::DISCORD_WEBHOOK_TRADING 시크릿이 없습니다"
+            exit 1
+          fi
+          python3 - "$REPORT_DATE" > /tmp/msg.json <<'PY'
+          import json, sys
+          d = sys.argv[1]
+          print(json.dumps({"content": f"📰 **ONE-HUB Daily {d}** 게시 완료(수동 실행)\nhttps://one-hub.kr/daily/{d}",
+                            "username": "ONE-HUB Daily", "allowed_mentions": {"parse": []}}, ensure_ascii=False))
+          PY
+          curl --fail-with-body -sS -m 15 -H "Content-Type: application/json" --data @/tmp/msg.json "$WEBHOOK" > /dev/null
 
+      # ── 실패 경보(#ops, 없으면 #trading). 이 단계의 실패는 워크플로를 더 망가뜨리지 않는다 ──
       - name: Notify failure
         if: failure()
         env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WEBHOOK_OPS: ${{ secrets.DISCORD_WEBHOOK_OPS }}
+          WEBHOOK_TRADING: ${{ secrets.DISCORD_WEBHOOK_TRADING }}
+          REPORT_DATE: ${{ steps.date.outputs.report_date }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="$CHAT_ID" -d text="ONE-HUB Daily Report failed" --max-time 10 || true
-
+          WEBHOOK="${WEBHOOK_OPS:-$WEBHOOK_TRADING}"
+          if [ -z "$WEBHOOK" ]; then
+            echo "::warning::Discord 웹훅 시크릿이 없어 실패 경보를 보내지 못했습니다"
+            exit 0
+          fi
+          python3 - "${REPORT_DATE:-?}" "$RUN_URL" > /tmp/fail.json <<'PY'
+          import json, sys
+          d, url = sys.argv[1], sys.argv[2]
+          print(json.dumps({"content": f"❌ **ONE-HUB Daily {d} 실패** — 일지 수집/생성/게시 중단\n{url}",
+                            "username": "ONE-HUB Ops", "allowed_mentions": {"parse": []}}, ensure_ascii=False))
+          PY
+          curl --fail-with-body -sS -m 15 -H "Content-Type: application/json" --data @/tmp/fail.json "$WEBHOOK" > /dev/null || true
