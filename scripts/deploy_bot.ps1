@@ -2,7 +2,7 @@
 #   auto_trade 밖 5개 봇(부동산·매물·뉴스·영어·ETF/연금)을 손 SCP 없이 올린다.
 #   auto_trade 는 지금처럼 deploy_auto_trade.ps1 만 쓴다(장중 차단·git 스냅샷 관문이 거기 있다).
 #
-#   관문: 1 대상 확인 → 2 로컬 문법 → 3 업로드(임시 이름) → 4 서버 백업 후 교체
+#   관문: 1 대상 확인 → 2 로컬 문법 → 2-1 장중 차단(T3, 휴장일만 -MarketClosed) → 3 업로드(임시 이름) → 4 서버 백업 후 교체
 #         → 5 서버 문법(실패 시 되돌림) → 6 서비스 재시작·생존 확인(실패 시 되돌리고 재시작) → 7 되돌리기 명령 출력
 #
 #   사용: powershell -ExecutionPolicy Bypass -File D:\onehub\one-hub-content\scripts\deploy_bot.ps1 -Bot news -File D:\onehub\onehub-news\app\telegram\client.py
@@ -12,7 +12,8 @@
 param(
   [Parameter(Mandatory=$true)][ValidateSet("realestate", "cabot", "news", "english", "etf")][string]$Bot,
   [Parameter(Mandatory=$true)][string]$File,
-  [switch]$DryRun
+  [switch]$DryRun,
+  [switch]$MarketClosed   # [T3] 공휴일 휴장 시 장중 가드 우회(사람이 확인했을 때만) — deploy_auto_trade.ps1 과 같은 규칙
 )
 $KEY = "C:\onehub\one-hub-key.pem"
 $SRV = "ubuntu@54.180.54.132"
@@ -56,6 +57,23 @@ if ($full.EndsWith(".py")) {
   Write-Host "OK   로컬 문법"
 }
 if ($DryRun) { Write-Host "DryRun: 아무것도 보내지 않았습니다."; exit 0 }
+
+# ── 관문 2-1 [T3/알림]: 장중 차단 — deploy_auto_trade.ps1 관문 4 와 같은 판정(서버 market_status.py) ──
+#   연금·ca-bot 등도 장중 재시작은 피한다. 판정 실패는 개장으로 간주(fail-safe).
+$kst = (Get-Date).ToUniversalTime().AddHours(9)
+$status = (ssh -n -i $KEY $SRV "cd $R/auto_trade; ./venv/bin/python3 market_status.py KRX 2>/dev/null" | Select-Object -Last 1)
+if (-not $status -or $status -eq "error") { $status = "open"; Write-Host "  경고: 캘린더 판정 실패 -> 개장으로 간주(fail-safe)" }
+Write-Host "  캘린더 판정: $status ($($kst.ToString('HH:mm')) KST)"
+if ($status -eq "open") {
+  if ($MarketClosed) {
+    # 캘린더는 개장이라는데 사람이 휴장이라 한다 -> 체결로 교차검증(deploy_auto_trade.ps1 과 같은 SQL, 읽기 전용)
+    $t = ssh -n -i $KEY $SRV "sqlite3 /home/ubuntu/trading.db `"SELECT COUNT(*) FROM trades WHERE date(date)=date('now','+9 hours');`""
+    if ([int]$t -gt 0) { Write-Host "[중단] 오늘 체결 $t 건 -> 휴장이 아님"; exit 1 }
+    Write-Host "  우회: -MarketClosed + 오늘 체결 0건 교차검증 OK"
+  } else {
+    Write-Host "[중단] 장중 배포 금지. 휴장일이면 -MarketClosed"; exit 1
+  }
+} else { Write-Host "OK   장중 아님 ($status)" }
 
 # ── 관문 3: 업로드 — 임시 이름으로 올린다(교체는 서버에서 백업 뒤에) ──
 $D = Get-Date -Format "yyyyMMdd_HHmmss"
