@@ -16,6 +16,10 @@ export default function BoardAdmin() {
   const [gathered, setGathered] = useState(null);
   const [reports, setReports] = useState(null);
   const [news, setNews] = useState(null);
+  // [P1/운영] 뉴스 탭 [전체]/[초안만] — 초안은 엔진 ?status=draft 로 따로 받는다(전체 150건 창 밖의 초안도 센다).
+  //   newsDrafts: null=불러오는 중 · 배열=성공 · { error } = 실패(실패를 '0건'으로 바꾸지 않는다)
+  const [newsView, setNewsView] = useState("all");
+  const [newsDrafts, setNewsDrafts] = useState(null);
   const [users, setUsers] = useState(null);
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");
@@ -61,6 +65,13 @@ export default function BoardAdmin() {
       setErr("");
       setNews(d.items || []);
     } catch (e) { setErr("네트워크 오류"); }
+    // [P1/운영] 초안 목록 — 전체 목록과 독립(한쪽 실패가 다른 쪽을 막지 않는다)
+    try {
+      const r = await fetch("/api/ops/news?status=draft");
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d || !d.ok) { setNewsDrafts({ error: (d && d.error) || `초안 목록 불러오기 실패(${r.status})` }); return; }
+      setNewsDrafts(d.items || []);
+    } catch (e) { setNewsDrafts({ error: "초안 목록: 네트워크 오류" }); }
   }, []);
 
   // [사용자 지시] 회원 목록·상태 관리 탭
@@ -223,7 +234,23 @@ export default function BoardAdmin() {
             </button>
             {showNew && <NewNewsForm onCreate={createNews} />}
           </div>
-          {news === null ? <div className="ba-empty">불러오는 중…</div>
+          {/* [P1/운영] [전체]/[초안만] 토글 — 초안 건수는 엔진 ?status=draft 결과 그대로(실패면 '?') */}
+          <div className="nv-toggle" role="group" aria-label="뉴스 보기">
+            <button className={newsView === "all" ? "on" : ""} onClick={() => setNewsView("all")}>전체</button>
+            <button className={newsView === "draft" ? "on" : ""} onClick={() => setNewsView("draft")}>
+              초안만 {Array.isArray(newsDrafts) ? `(${newsDrafts.length})` : newsDrafts === null ? "(…)" : "(?)"}
+            </button>
+          </div>
+          {newsView === "draft" ? (
+            newsDrafts === null ? <div className="ba-empty">불러오는 중…</div>
+              : !Array.isArray(newsDrafts) ? <div className="ba-empty">⚠️ {newsDrafts.error} — 새로고침해 다시 시도해 주세요.</div>
+              : newsDrafts.length === 0 ? <div className="ba-empty">게시를 기다리는 초안이 없습니다.</div>
+              : newsDrafts.map((it) => (
+                <NewsCard key={it.id} item={it}
+                  onSave={(p) => saveNews(it.id, p)}
+                  onHide={() => hideNews(it.id, it.headline || "뉴스")} />
+              ))
+          ) : news === null ? <div className="ba-empty">불러오는 중…</div>
             : news.length === 0 ? <div className="ba-empty">게시된 뉴스가 없습니다.</div>
             : news.map((it) => (
               <NewsCard key={it.id} item={it}
@@ -257,6 +284,9 @@ export default function BoardAdmin() {
         .ba-tabs button { flex: 1; padding: 11px; border: 1px solid #E1E9F5; background: var(--color-card); border-radius: var(--radius-md);
           font-size: var(--fs-4); font-weight: 800; color: #64748B; cursor: pointer; }
         .ba-tabs button.on { background: #2F6BFF; border-color: #2F6BFF; color: var(--color-on-primary); }
+        .nv-toggle { display: flex; gap: 6px; margin: 4px 0 2px; }
+        .nv-toggle button { padding: 7px 14px; border: 1px solid #E1E9F5; background: var(--color-card); border-radius: 999px; font-family: inherit; font-size: var(--fs-2); font-weight: 700; color: #475569; cursor: pointer; }
+        .nv-toggle button.on { background: #12213B; border-color: #12213B; color: #fff; }
         .ba-err { background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; padding: 12px 14px; border-radius: var(--radius-sm); font-size: var(--fs-4); margin-bottom: 14px; }
         .ba-list { display: grid; gap: 14px; }
         .ba-empty { text-align: center; color: #94A3B8; padding: 40px 0; font-size: var(--fs-4); }
