@@ -593,11 +593,16 @@ function HoldingsCard({ holdings }) {
       <div className="card-header">
         <span className="card-title">📦 보유 종목</span>
         <span className="card-badge badge-gray">
-          {holdings?.length ?? 0}종목
+          {Array.isArray(holdings) ? `${holdings.length}종목` : "—"}
         </span>
       </div>
       <div className="card-body">
-        {!holdings || holdings.length === 0 ? (
+        {/* [R1/리포트] 서버는 KIS 보유조회 실패 시 holdings=null 을 준다 — '보유 없음'으로 바꾸지 않는다 */}
+        {holdings === null ? (
+          <div className="empty-holdings">⚠️ 보유 조회 실패 — 새로고침해 다시 시도해 주세요</div>
+        ) : !Array.isArray(holdings) ? (
+          <div className="empty-holdings">보유 확인 중…</div>
+        ) : holdings.length === 0 ? (
           <div className="empty-holdings">보유 종목 없음</div>
         ) : (
           <>
