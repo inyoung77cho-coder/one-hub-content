@@ -16,7 +16,7 @@ export default async function handler(req, res) {
       _offline: true,
       timestamp: new Date().toISOString(),
       engine: { is_active: false, status: "offline", process_count: 0 },
-      holdings: [],
+      holdings: null,   // [R1/리포트] 엔진 미도달 = 보유 미확인 — '보유 종목 없음'([])으로 바꾸지 않는다
       schedule: [],
       strategy: [],
       version: "v8.7",
