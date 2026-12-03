@@ -64,7 +64,10 @@ Write-Host "  캘린더 판정: $status ($($kst.ToString('HH:mm')) KST)"
 if ($status -eq "open") {
   if ($MarketClosed) {
     # 캘린더는 개장이라는데 사람이 휴장이라 한다 -> 캘린더가 틀렸을 수 있다. 체결로 교차검증.
-    $t = ssh -i $KEY $SRV "sqlite3 /home/ubuntu/trading.db `"SELECT COUNT(*) FROM trades WHERE date(date)=date('now','+9 hours');`""
+    # [R1 배포 2026-12-03] PS 5.1 이 네이티브 인자의 큰따옴표를 지워 이 SQL 이 매번 bash 문법오류 -> 빈 값 -> [int]0 으로 통과했다.
+    #   따옴표 없는 SQL(CURRENT_TIMESTAMP+9h = julianday+0.375)로 바꾸고, 숫자가 아니면 조회 실패로 중단한다(fail-safe).
+    $t = ssh -n -i $KEY $SRV "sqlite3 -readonly /home/ubuntu/trading.db 'SELECT COUNT(*) FROM trades WHERE date(date)=date(julianday(CURRENT_TIMESTAMP)+0.375);'"
+    if ("$t".Trim() -notmatch '^\d+$') { Write-Host "[중단] 오늘 체결 건수 조회 실패('$t') -> 휴장 교차검증 불가"; exit 1 }
     if ([int]$t -gt 0) { Write-Host "[중단] 오늘 체결 $t 건 -> 휴장이 아님"; exit 1 }
     Write-Host "  우회: -MarketClosed + 오늘 체결 0건 교차검증 OK (캘린더 갱신 필요할 수 있음)"
   } else {
