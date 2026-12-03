@@ -76,7 +76,8 @@ export default function HomeSimplePage() {
         // [S57-2] 원장이 자산을 하나도 못 찾았으면(ok:false 인데 sync_state 가 있음) 'empty' — 무엇 때문인지는 sync_state 로 말한다.
         //   예외(getLedger 자체 실패)만 'error'.
         setStatus(a && a.ok ? "ok" : (a && a.sync_state ? "empty" : "error"));
-        if (a && a.ok) {
+        // [W1/자산] 동기화가 끝나지 않은(pending) 원장은 부분합이다 — 곡선에 남기지 않는다(다음 조회에서 기록).
+        if (a && a.ok && a.sync_state !== "pending") {
           hasData.current = true;
           recordSnapshot(tr, a);   // 다른 화면과 같은 전일대비 경로(같은 날은 병합)
           setDelta(getDelta(tr));
@@ -107,6 +108,13 @@ export default function HomeSimplePage() {
 
   const bd = (L && L.breakdown) || {};
   const opUk = num(bd.operating_uk);
+  // [W1/자산] 첫 진입 — 로딩 중이거나 동기화 대기(pending) 원장이면 합계·자산군 숫자를 숨긴다(0·부분합 금지).
+  const hideNums = status === "loading" || (L && L.sync_state === "pending");
+  // [W1/자산] 부채·순자산 — 원장 필드만 읽는다(여기서 빼지 않는다). 부채 미입력·0 이면 블록 자체를 숨긴다.
+  const debtUk = num(bd.debt_uk);
+  const netUk = num(bd.net_uk);
+  const totalUk = L ? num(L.total_uk) : null;
+  const showNet = !hideNums && status === "ok" && debtUk != null && debtUk > 0.005 && netUk != null && totalUk != null;
   // [S57-2] 빈 상태 구분용 — 원장이 준 sync_state(pending|offline|ready|local|skipped) 와 마지막 스냅샷(연결 안 될 때만 씀)
   const syncState = (L && L.sync_state) || null;
   const lastSnap = status === "empty" && syncState === "offline" ? (() => { try { const h = getHistory(getTrader()); return h && h.length ? h[h.length - 1] : null; } catch { return null; } })() : null;
@@ -152,7 +160,7 @@ export default function HomeSimplePage() {
       <span className="hm-ic" aria-hidden="true">{r.icon}</span>
       <span className="hm-lbl">{r.label}</span>
       {r.note && <span className="hm-note">{r.note}</span>}
-      <span className="hm-val u-1line">{uk(r.val)}</span>
+      <span className="hm-val u-1line">{hideNums ? <span className="hm-wait-s" aria-busy="true">…</span> : uk(r.val)}</span>
       {chevron && <span className="hm-chev" aria-hidden="true">›</span>}
     </>
   );
@@ -185,7 +193,7 @@ export default function HomeSimplePage() {
           )
         ) : (
         <div className="hm-big" aria-busy={status === "loading"}>
-          {status === "loading" && opUk == null ? <span className="hm-wait">불러오는 중</span> : uk(opUk)}
+          {hideNums || opUk == null && status === "loading" ? <span className="hm-wait">불러오는 중</span> : uk(opUk)}
         </div>
         )}
         {warns.length > 0 && (
@@ -219,6 +227,13 @@ export default function HomeSimplePage() {
           </div>
         )}
         {hasResidence && <div className="hm-ex">실거주 {uk(residenceUk)} 제외</div>}
+        {showNet && (
+          <dl className="hm-net" aria-label="총자산·부채·순자산">
+            <div><dt>총자산</dt><dd>{uk(totalUk)}</dd></div>
+            <div><dt>부채</dt><dd className="neg">−{uk(debtUk)}</dd></div>
+            <div><dt>순자산</dt><dd className="b">{uk(netUk)}</dd></div>
+          </dl>
+        )}
         {at && <div className="hm-fresh"><LastUpdated timestamp={at} onRefresh={load} absolute /></div>}
       </section>
 
@@ -286,6 +301,13 @@ export default function HomeSimplePage() {
         .hm-dchip.down { color: var(--color-danger); }
         .hm-dchip.flat { color: var(--color-ink-2); }
         .hm-dlbl { font-size: var(--fs-2); color: var(--color-ink-3); }
+        .hm-net { display: flex; justify-content: center; gap: 14px; margin: 8px auto 0; max-width: 360px; font-variant-numeric: tabular-nums; }
+        .hm-net div { text-align: center; }
+        .hm-net dt { font-size: var(--fs-1); color: var(--color-ink-3); }
+        .hm-net dd { margin: 0; font-size: var(--fs-3); font-weight: 700; color: var(--color-ink-2); }
+        .hm-net dd.neg { color: var(--color-danger); }
+        .hm-net dd.b { font-weight: 900; color: var(--color-ink); }
+        .hm-card :global(.hm-wait-s) { color: var(--color-ink-3); font-weight: 700; }
         .hm-ex { margin-top: 4px; font-size: var(--fs-2); color: var(--color-ink-3); }
         .hm-fresh { margin-top: 6px; display: flex; justify-content: center; font-size: var(--fs-1); color: var(--color-ink-3); }
         .hm-card { background: var(--color-card); border: 1px solid var(--color-line); border-radius: var(--radius-card); box-shadow: var(--shadow-card); margin-bottom: 12px; overflow: hidden; }

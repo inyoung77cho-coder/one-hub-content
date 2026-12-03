@@ -17,6 +17,7 @@ import ExitScreen from "../../components/ExitScreen";
 import FeedbackButton from "../../components/FeedbackButton";
 import { getHomeScreen, setHomeScreen } from "../../lib/homeScreen"; // [S46 R3] '자산' 첫 화면 선택(기기별·동기화 안 함)
 import { getPrefs as getPersonalizePrefs, setPrefs as setPersonalizePrefs, EXPLAIN_LINE } from "../../lib/personalize"; // [S55] 성향 반영(기기별·동기화 안 함)
+import DebtEditor from "../../components/DebtEditor"; // [W1/자산] 부채 입력(순자산 전용)
 
 function urlBase64ToUint8Array(base64String) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -395,6 +396,7 @@ export default function Settings() {
                 <button className="tbtn" onClick={() => setEditAsset(k)}>수정</button>
               </div>
             ))}
+            <DebtEditor trader={trader} />
             <div className="hint">항목별로 독립 편집합니다. 투자 성향을 바꾸면 목표 비중(AI자산 리밸런싱)이 자동 재파생됩니다.</div>
           </div>
 
