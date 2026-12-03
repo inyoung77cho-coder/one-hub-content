@@ -6,7 +6,9 @@
 #
 #   지시서 원안에서 교정한 좌표:
 #     - 키: onehub-key.pem → one-hub-key.pem (실측)
-#     - 서비스: onehub-stock(부재) → onehub / onehub-b / onehub-api
+#     - 서비스: onehub-stock(부재) → onehub / onehub-api
+#       (2026-12-03 B 계좌 운용 중단 — onehub-b 는 stop+disable. 목록에 다시 넣으면
+#        restart 가 disabled 서비스를 다시 띄우므로 B 재개 결정 전엔 넣지 말 것)
 #     - APP_VERSION: main.py 가 아니라 version.py 가 단일 소스(v10.0.0-ops)
 #     - 버전 비교: [version] 캐스팅은 "v10.0.0-ops" 를 파싱 못 함 → 접미사 제거 후 비교
 param(
@@ -89,16 +91,18 @@ if ($LASTEXITCODE -ne 0) { Write-Host "[중단] SCP 실패"; exit 1 }
 Write-Host "OK   업로드"
 
 # ── 게이트 7: 원격 문법 → 재시작 → 검증 (실패 시 롤백) ────
+#   재시작·검증 대상. onehub-b(Trader B)는 2026-12-03 운용 중단으로 뺐다(위 머리말 참고).
+$SVCS = "onehub onehub-api"
 $restart = @"
 cd $DST
 ./venv/bin/python3 -m py_compile *.py || { echo '[중단] 원격 문법 오류 — 롤백'; cp -p $fn.bak_$D $fn; exit 1; }
 git add -A ; git commit -q -m 'deploy $fn $D'
-sudo systemctl restart onehub onehub-b onehub-api
+sudo systemctl restart $SVCS
 sleep 6
-for S in onehub onehub-b onehub-api; do
-  systemctl is-active --quiet `$S || { echo "[실패] `$S inactive — 롤백"; cp -p $fn.bak_$D $fn; sudo systemctl restart onehub onehub-b onehub-api; exit 1; }
+for S in $SVCS; do
+  systemctl is-active --quiet `$S || { echo "[실패] `$S inactive — 롤백"; cp -p $fn.bak_$D $fn; sudo systemctl restart $SVCS; exit 1; }
 done
-echo '  서비스 3종 active'
+echo '  서비스 active: $SVCS'
 curl -s http://localhost:5001/api/version | head -c 120
 "@
 # [2026-09-25 버그수정] PowerShell here-string(@"..."@)은 CRLF 라 서버 bash 가 '\r' 에서 깨진다
@@ -110,4 +114,4 @@ if ($LASTEXITCODE -ne 0) { Write-Host "[중단] 배포 후 검증 실패 — 서
 
 Write-Host ""
 Write-Host "배포 완료: $fn"
-Write-Host "롤백: ssh -i $KEY $SRV `"cd $DST; cp -p $fn.bak_$D $fn; sudo systemctl restart onehub onehub-b onehub-api`""
+Write-Host "롤백: ssh -i $KEY $SRV `"cd $DST; cp -p $fn.bak_$D $fn; sudo systemctl restart $SVCS`""
