@@ -17,18 +17,19 @@ import Link from "next/link";
 import css from "styled-jsx/css";
 import TutorBunny from "./TutorBunny";
 import { getIsOperator } from "../lib/isOperator";
-import { getConsent, getDay, patchDay, addNote, todayKst } from "../lib/buddyStore"; // [B3/버니] 오늘의 흐름 읽기·피드백·자료(레코드 모양 그대로)
+import { getConsent, getDay, patchDay, addNote, todayKst, savePendingChat, listPendingChats, removePendingChat } from "../lib/buddyStore"; // [B8/버니] 조사 작업 이어받기(별도 키) // [B3/버니] 오늘의 흐름 읽기·피드백·자료(레코드 모양 그대로)
 import { loadFacts } from "../lib/buddyFacts";
 import {
   readExplainCache, requestExplainOnce, validateExplain, explainRetriable,
   validateChat, chatReplyFor, CHAT_REPLY_ADVICE, CHAT_ADVICE_Q,
   readChatCount, bumpChatCount, CHAT_DAILY_LIMIT, CHAT_LIMIT_TEXT,
   bumpChatReject, // [N1/버니] 거절 사유 집계(본문 없음)
+  allowedNumbersOf, // [B8/버니] 이어받은 작업의 사실표로 후검증 기준 재구성
 } from "../lib/assetExplain";
 import { BUNNY_TEXT, quietLine, seenToday, markSeen, movementText, buildChatFacts, suggestChips,
   readTodayFlow, flowKey, flowVote, toggleFlowVote, addFlowNote, flowTopicPayload, flowTopicText,
   FLOW_QUIET_TEXT, FLOW_CHIPS } from "../lib/bunnyHome"; // [B3/버니] 흐름 helpers
-import { useBuddyRun, errKo, waitJob } from "../lib/buddyRun"; // [B5/버니] 생성 공용 훅(/pwa/buddy 와 같은 것) · [N1] 대화 조사 작업 기다리기
+import { useBuddyRun, errKo, waitJob, JOB_RESUME_MS } from "../lib/buddyRun"; // [B5/버니] 생성 공용 훅(/pwa/buddy 와 같은 것) · [N1] 대화 조사 작업 기다리기
 import { RUN_TEXT } from "../lib/bunnyVoice"; // [B5/버니] 한 인격 — 정리 문구는 /pwa/buddy 와 같은 말
 import { getSyncState, SYNC_EVENT } from "../lib/syncManager"; // [B2/버니] 동기화 전에는 묻지 않는다(읽기만)
 import { parseAmountKo, fmtAmountKo } from "../lib/parseAmountKo"; // [B2/버니] 금액은 코드로만 읽는다
@@ -81,6 +82,10 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
   const [stage, setStage] = useState("");         // [N1/버니] 조사 중 말풍선 — 엔진이 주는 stage 그대로
   const aliveRef = useRef(true);                  // [N1/버니] 화면을 떠나면 조사 기다리기를 멈춘다
   useEffect(() => () => { aliveRef.current = false; }, []);
+  // [B8/버니] 접힌 상태에서 조사 답이 들어오면 한 번 알린다(작업 레코드는 답을 넣는 순간 지워져 다시 알리지 않는다).
+  const [arrived, setArrived] = useState(false);
+  const openRef = useRef(false);
+  openRef.current = open;
   // [B3/버니] 오늘의 흐름 — /pwa/buddy 가 저장한 그날 결과를 읽기만(생성·LLM 없음). 펼칠 때 다시 읽는다.
   const [flow, setFlow] = useState({ date: "", state: "none", topics: [], feedback: {} });
   const [selFlow, setSelFlow] = useState(null);   // 고른 흐름 순번
@@ -204,34 +209,94 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
       //   한도를 깎지 않는다(N1-1). 조사 작업이 그 뒤 실패해도 이미 받아들여진 질문이라 1회로 둔다. 폴링·이어받기는 세지 않는다.
       if (!r.ok) { setMsgs((cur) => [...cur, failMsg(code || (r.status === 429 ? "busy" : `http_${r.status}`))]); return; }
       setCount(bumpChatCount());
-      let d = j;
       if (j && j.job_id) {
-        const w = await waitJob(j.job_id, { onStage: (s) => setStage(s), alive: () => aliveRef.current });
-        if (!w.ok) { if (aliveRef.current) setMsgs((cur) => [...cur, failMsg(w.error)]); return; }
-        d = w.result;
-      }
-      if (!d || typeof d.answer !== "string") { setMsgs((cur) => [...cur, failMsg("bad_answer")]); return; }
-      const sources = (Array.isArray(d.sources) ? d.sources : []).filter((s) => s && (s.title || s.url)).slice(0, 3);
-      const basis = typeof d.basis === "string" ? d.basis : "";
-      const v = validateChat(d.answer, chatFacts, { sources, basis }); // ★후검증 — 걸리면 정해진 문장(버린 답은 어디에도 남기지 않는다)
-      if (!v.ok) {
-        bumpChatReject(v.reason, trader); // 사유 코드만 센다(본문 없음)
-        setMsgs((cur) => [...cur, v.reason === "advice"
-          ? { who: "bunny", text: chatReplyFor(v.reason), fixed: true }
-          : { who: "bunny", text: chatReplyFor(v.reason), fixed: true, retryQ: q, retryT: flowT }]);
+        // [B8/버니] 접수 즉시 말풍선 + 작업을 기기에 남긴다(화면을 닫아도 다음 진입 때 이어받기).
+        const rec = { id: String(j.job_id), at: new Date().toISOString(), trader, q, facts: { text: chatFacts.text, names: chatFacts.names }, flowT: flowT || null };
+        savePendingChat(rec);
+        setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatAccepted, fixed: true }]);
+        await followJob(rec, Date.parse(rec.at));
         return;
       }
-      // [N1/버니] 조사하고도 못 찾았으면 엔진 답('찾지 못했습니다' + 무엇을 찾아봤는지)을 그대로 보이고 '찾아볼까요?'를 단다.
-      //   엔진이 can_research + research_hint 를 준 경우(조사 아닌 응답)도 같은 버튼 — 누르면 그 힌트로 조사 1회(한도 1 소모).
-      const notFound = /찾지 못했습니다/.test(v.text);
-      const hint = d.can_research && d.research_hint ? String(d.research_hint) : notFound ? q : "";
-      setMsgs((cur) => [...cur, {
-        who: "bunny", text: (basis === "버니 판단" ? "버니 생각: " : "") + v.text, basis, sources, askQ: hint || "",
-      }]);
+      deliver({ q, flowT }, j, chatFacts);
     } catch {
       setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q, retryT: flowT }]);
-    } finally { setBusy(false); setStage(""); }
-  }, [busy, msgs, trader, model, operatingUk, facts54]);
+    } finally { if (aliveRef.current) { setBusy(false); setStage(""); } }
+  }, [busy, msgs, trader, model, operatingUk, facts54]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // [B8/버니] 이어받기 — 마운트 때 한 번. 남아 있는 조사 작업(JOB_RESUME_MS 안)을 차례로 기다려 스레드에 넣는다.
+  //   동의 전·운영자 아님이면 호출하지 않는다(종전 규칙). 한도는 세지 않는다(이미 접수 때 1회 셌다).
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (!isOp || !consent || !trader || resumedRef.current) return;
+    resumedRef.current = true;
+    const pend = listPendingChats(trader, JOB_RESUME_MS);
+    if (!pend.length) return;
+    (async () => {
+      setBusy(true);
+      try {
+        for (const rec of pend) {
+          if (!aliveRef.current) return;
+          setMsgs((cur) => [...cur, { who: "me", text: rec.q }, { who: "bunny", text: BUNNY_TEXT.chatResumed, fixed: true }]);
+          await followJob(rec, Date.parse(rec.at));
+        }
+      } finally { if (aliveRef.current) { setBusy(false); setStage(""); } }
+    })();
+  }, [isOp, consent, trader]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // [B8/버니] '아직 보고 있어요' 의 [이어서 확인] — 같은 작업을 새 기다림 창으로 다시 본다(엔진 보관 1시간이 끝이면 job_not_found).
+  const resumeOne = async (id) => {
+    if (busy) return;
+    const rec = listPendingChats(trader).find((x) => x.id === id);
+    setMsgs((cur) => cur.filter((m) => m.resumeId !== id));
+    if (!rec) { setMsgs((cur) => [...cur, { who: "bunny", text: errKo("job_not_found"), fixed: true }]); return; }
+    setBusy(true);
+    try { await followJob(rec, Date.now()); } finally { if (aliveRef.current) { setBusy(false); setStage(""); } }
+  };
+
+  // [B8/버니] 작업 하나 기다리기 — 끝나면 레코드를 '먼저' 지우고(작업당 1회) 후검증을 거친 답만 넣는다.
+  async function followJob(rec, startedAt) {
+    const w = await waitJob(rec.id, { onStage: (s) => setStage(s), alive: () => aliveRef.current, startedAt });
+    if (!aliveRef.current) return; // 화면을 떠남 — 레코드는 남겨 다음 진입 때 이어받는다
+    if (!w.ok) {
+      if (w.error === "cancelled") return;
+      if (w.error === "timeout") { // 상한에 닿음 — 작업은 지우지 않는다(이어서 확인 가능)
+        setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatStill, fixed: true, resumeId: rec.id }]);
+        return;
+      }
+      removePendingChat(rec.id);
+      const code = w.error;
+      setMsgs((cur) => [...cur, { who: "bunny", text: code === "busy" ? BUNNY_TEXT.chatBusy : code === "job_not_found" ? errKo(code) : BUNNY_TEXT.chatFailed, retryQ: rec.q, retryT: rec.flowT }]);
+      if (!openRef.current) setArrived(true);
+      return;
+    }
+    removePendingChat(rec.id);
+    const chatFacts = { text: rec.facts.text, names: rec.facts.names, allowedNumbers: allowedNumbersOf(rec.facts.text) };
+    deliver(rec, w.result, chatFacts);
+  }
+
+  // [N1/버니] 답 넣기 — ★후검증(validateChat)을 통과한 답만. 걸리면 정해진 문장 + 거절 사유 집계(본문 없음).
+  function deliver(rec, d, chatFacts) {
+    const q = rec.q, flowT = rec.flowT || null;
+    if (!openRef.current) setArrived(true); // [B8/버니] 접힌 상태면 한 번 알린다
+    if (!d || typeof d.answer !== "string") { setMsgs((cur) => [...cur, { who: "bunny", text: BUNNY_TEXT.chatFailed, retryQ: q, retryT: flowT }]); return; }
+    const sources = (Array.isArray(d.sources) ? d.sources : []).filter((s) => s && (s.title || s.url)).slice(0, 3);
+    const basis = typeof d.basis === "string" ? d.basis : "";
+    const v = validateChat(d.answer, chatFacts, { sources, basis }); // ★후검증 — 걸리면 정해진 문장(버린 답은 어디에도 남기지 않는다)
+    if (!v.ok) {
+      bumpChatReject(v.reason, trader); // 사유 코드만 센다(본문 없음)
+      setMsgs((cur) => [...cur, v.reason === "advice"
+        ? { who: "bunny", text: chatReplyFor(v.reason), fixed: true }
+        : { who: "bunny", text: chatReplyFor(v.reason), fixed: true, retryQ: q, retryT: flowT }]);
+      return;
+    }
+    // [N1/버니] 조사하고도 못 찾았으면 엔진 답('찾지 못했습니다' + 무엇을 찾아봤는지)을 그대로 보이고 '찾아볼까요?'를 단다.
+    //   엔진이 can_research + research_hint 를 준 경우(조사 아닌 응답)도 같은 버튼 — 누르면 그 힌트로 조사 1회(한도 1 소모).
+    const notFound = /찾지 못했습니다/.test(v.text);
+    const hint = d.can_research && d.research_hint ? String(d.research_hint) : notFound ? q : "";
+    setMsgs((cur) => [...cur, {
+      who: "bunny", text: (basis === "버니 판단" ? "버니 생각: " : "") + v.text, basis, sources, askQ: hint || "",
+    }]);
+  }
 
   if (!isOp) return null; // 운영자 아님(또는 판정 전) — 아예 없음
 
@@ -280,7 +345,8 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
               : shown || (line.kind === "wait" ? "" : line.kind === "hidden" ? BUNNY_TEXT.hidden : BUNNY_TEXT.failed)}
           </p>
           <span className="hb-btns">
-            <button type="button" className="hb-b pri" onClick={() => setOpen(true)}>말 걸기</button>
+            {arrived && <button type="button" className="hb-b pri" onClick={() => { setArrived(false); setOpen(true); }}>{BUNNY_TEXT.chatArrived} ›</button>}
+            <button type="button" className="hb-b pri" onClick={() => { setArrived(false); setOpen(true); }}>말 걸기</button>
             {!quietDay && shown && <button type="button" className="hb-b" onClick={() => readAloud(shown)} aria-label="한마디 읽어 주기">🔊 읽기</button>}
             {!quietDay && (line.kind === "failed" || line.kind === "hidden") && <button type="button" className="hb-b" onClick={again}>다시</button>}
           </span>
@@ -352,6 +418,7 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
                 <p className={`hb-bub ${m.who}${m.fixed ? " fixed" : ""}`}>
                   {m.text}
                   {m.retryQ && <button type="button" className="hb-b in" onClick={() => send(m.retryQ, m.retryT || null)}>다시</button>}
+                  {m.resumeId && <button type="button" className="hb-b in" disabled={busy} onClick={() => resumeOne(m.resumeId)}>{BUNNY_TEXT.chatResumeBtn}</button>}
                 </p>
                 {/* [N1/버니] 근거 꼬리표 + 출처(최대 3) — 엔진이 준 url 만 링크(PWA 가 url 을 만들거나 고치지 않는다), url 빈 것은 제목만 */}
                 {m.who === "bunny" && m.sources && (
