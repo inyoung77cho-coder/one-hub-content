@@ -16,7 +16,7 @@ const METHODS = [
     steps: ["(연금) 증권사 앱 → 자산(잔고) 화면을 길게 눌러 전체 선택 → 복사 → 아래 연금 붙여넣기", "(ETF) 증권사 홈페이지 → 계좌내역(잔고) 내려받기 → ETF 화면의 '계좌내역 파일로 일괄 입력'"],
     actions: [
       { label: "연금 붙여넣기", href: "/pwa/pension" },
-      { label: "ETF 파일 일괄 입력", href: "/pwa/etf" },
+      { label: "ETF 파일 일괄 입력", href: "/pwa/etf?bulk=1" }, // [W1/자산] 파일 칸이 열린 채 도착
     ],
   },
   {

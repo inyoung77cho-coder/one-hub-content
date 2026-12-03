@@ -9,7 +9,7 @@ import AppHeader from "../../components/AppHeader";
 import AssetMapTitle from "../../components/AssetMapTitle";
 import EtfDataStatus from "../../components/EtfDataStatus";
 import { getTrader } from "../../lib/trader";
-import { getHoldings, buyEtf, sellEtf, removeEtf, inferMarket, getPosQtyMap, setPosQty, ACCOUNTS, getOtherAssets, addOtherAsset, removeOtherAsset, updateOtherAsset, sellOtherAsset, OTHER_KINDS, saneEtfAvg, updateEtfAvg, updateEtfAcq } from "../../lib/etfHoldings";
+import { getHoldings, buyEtf, sellEtf, removeEtf, inferMarket, getPosQtyMap, setPosQty, ACCOUNTS, getOtherAssets, addOtherAsset, removeOtherAsset, updateOtherAsset, sellOtherAsset, OTHER_KINDS, saneEtfAvg, updateEtfAvg, updateEtfAcq, replaceEtfHolding, upsertOtherAsset } from "../../lib/etfHoldings"; // [W1/자산] 일괄입력=교체
 import AvgPriceWarningCard from "../../components/shared/AvgPriceWarningCard"; // [S22-1] 이상 평단 확인 카드(주식·ETF 공용)
 import useSwipeTabs from "../../components/shared/useSwipeTabs"; // [S25-5] 보유↔추천 스와이프
 import SegTabs from "../../components/shared/SegTabs"; // [S26-5] 공용 세그먼트 탭
@@ -234,6 +234,14 @@ export default function EtfDashboard() {
       router.replace({ pathname: router.pathname, query: q }, undefined, { shallow: true });
     } catch (e) {}
   };
+  // [W1/자산] ?bulk=1 — 연결 가이드의 'ETF 파일 일괄 입력'이 붙여넣기(파일) 칸이 열린 상태로 도착하게 한다.
+  useEffect(() => {
+    if (!router.isReady || router.query.bulk !== "1") return;
+    setEtfTab("hold"); // 일괄입력 칸은 보유 탭에 있다
+    setBulkOpen(true);
+    setTimeout(() => { try { document.querySelector(".bulk-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) {} }, 300);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [router.isReady, router.query.bulk]);
   // [D1] 진입 시 ?acct= 가 있으면 그 값을 우선(localStorage보다 먼저) 반영.
   useEffect(() => {
     if (!router.isReady) return;
@@ -512,7 +520,8 @@ export default function EtfDashboard() {
   // [2026-08-23] 티커 없는 펀드/디폴트옵션 행 — 이름+평가금액만으로 기타자산 등록.
   const registerBulkRowAsFund = (row) => {
     const tr = getTrader();
-    const res = addOtherAsset({ name: row.name, account: row.account, valueKrw: row.evalAmt, costKrw: row.buyAmt, isCash: row.isCash, trader: tr });
+    // [W1/자산] 같은 이름+계좌가 이미 있으면 교체(두 번 올려도 누적되지 않는다).
+    const res = upsertOtherAsset({ name: row.name, account: row.account, valueKrw: row.evalAmt, costKrw: row.buyAmt, isCash: row.isCash, trader: tr });
     if (res.ok) {
       updateBulkRow(row.id, { registered: true });
       setOtherAssets(getOtherAssets(tr));
@@ -562,16 +571,17 @@ export default function EtfDashboard() {
   };
   const submitBulkRows = () => {
     const tr = getTrader();
-    let ok = 0, skipped = 0, failed = 0;
+    let ok = 0, skipped = 0, failed = 0, replaced = 0;
     bulkRows.forEach((r) => {
       if (r.skip) { skipped++; return; }
       const ticker = String(r.ticker || "").trim();
       if (!ticker || !r.shares || !r.avgPrice) { skipped++; return; }
       const mkt = r.market === "kr" || r.market === "us" ? r.market : inferMarket(ticker);
-      const res = buyEtf({ ticker, market: mkt, shares: r.shares, avgPrice: r.avgPrice, avgCcy: r.ccy, account: r.account, trader: tr });
-      if (res.ok) ok++; else failed++;
+      // [W1/자산] 잔고 파일 = 그 시점의 보유 상태 → 누적(buyEtf 가중평균)이 아니라 같은 키 '교체'.
+      const res = replaceEtfHolding({ ticker, market: mkt, shares: r.shares, avgPrice: r.avgPrice, avgCcy: r.ccy, account: r.account, trader: tr });
+      if (res.ok) { ok++; if (res.replaced) replaced++; } else failed++;
     });
-    setBulkMsg(`✓ ${ok}건 등록 · 건너뜀 ${skipped}건${failed ? ` · 실패 ${failed}건` : ""}`);
+    setBulkMsg(`✓ ${ok}건 반영${replaced ? `(기존 ${replaced}건 교체)` : ""} · 건너뜀 ${skipped}건${failed ? ` · 실패 ${failed}건` : ""}`);
     if (ok > 0) {
       const l = getHoldings(tr); setHoldings(l); refreshQuotes(l);
       try { window.dispatchEvent(new Event("onehub-assets-change")); } catch (e) {}
@@ -593,13 +603,17 @@ export default function EtfDashboard() {
     const toKrw = (v, ccy) => (ccy === "KRW" ? v : fxRate ? v * fxRate : null);
     const curPx = q?.price != null ? q.price : null;
     const curKrw = curPx != null ? toKrw(curPx, q.currency) : null;
-    const costKrw = toKrw(h.avgPrice, h.avgCcy);
+    // [W1/자산] 취득원가(원)는 '취득 시' 환율로만 환산한다. 예전엔 USD 평단 × 오늘 환율이라
+    //   매입금액·원화손익이 오늘 환율(예: 1,455)로 고정된 것처럼 보였다. 취득환율(acqFx)이 없으면
+    //   원화 원가·손익을 비워 둔다(임의 환율 대입 금지 — 집 규칙). 평가액은 그대로 오늘 환율.
+    const acqFxMissing = h.avgCcy === "USD" && !(Number(h.acqFx) > 0);
+    const costKrw = h.avgCcy === "USD" ? (acqFxMissing ? null : Number(h.avgPrice) * Number(h.acqFx)) : toKrw(h.avgPrice, h.avgCcy);
     const valueKrw = curKrw != null ? curKrw * h.shares : null;
     const costTotal = costKrw != null ? costKrw * h.shares : null;
     const pnlKrw = valueKrw != null && costTotal != null ? valueKrw - costTotal : null;
     const pnlPct = curPx != null && q?.currency === h.avgCcy ? (curPx / h.avgPrice - 1) * 100
       : valueKrw != null && costTotal ? (valueKrw / costTotal - 1) * 100 : null;
-    return { curPx, curCcy: q?.currency, curKrw, valueKrw, costTotal, pnlKrw, pnlPct, date: q?.date };
+    return { curPx, curCcy: q?.currency, curKrw, valueKrw, costTotal, pnlKrw, pnlPct, date: q?.date, acqFxMissing };
   };
   // [S22-1] 평단이 현재가와 10배 이상 어긋난 보유 → 파생계산(평가·손익·도넛·연금취득가)에서 제외하고
   //   "확인 필요" 카드로 물어본다(앱은 값을 고치지 않는다). 시세 없으면 판정 보류=정상 취급.
@@ -650,11 +664,12 @@ export default function EtfDashboard() {
   // [ETF 분석] 보유 종목별 성과(평가액+수익률) — 등록 포지션 + 내 보유를 티커로 합산.
   const perfItems = (() => {
     const m = {};
-    const push = (ticker, name, valueKrw, pnlPct, costKrw, pnlKrw) => {
+    const push = (ticker, name, valueKrw, pnlPct, costKrw, pnlKrw, noKrwCost = false) => {
       if (!ticker || !(valueKrw > 0)) return;
       const k = String(ticker).toUpperCase();
-      if (!m[k]) m[k] = { ticker, name: name || ticker, valueKrw, pnlPct: pnlPct != null ? pnlPct : null, costKrw: costKrw != null ? costKrw : null, pnlKrw: pnlKrw != null ? pnlKrw : null };
+      if (!m[k]) m[k] = { ticker, name: name || ticker, valueKrw, pnlPct: pnlPct != null ? pnlPct : null, costKrw: costKrw != null ? costKrw : null, pnlKrw: pnlKrw != null ? pnlKrw : null, noKrwCost };
       else {
+        if (noKrwCost) m[k].noKrwCost = true;
         m[k].valueKrw += valueKrw;
         if (costKrw != null) m[k].costKrw = (m[k].costKrw || 0) + costKrw;
         if (pnlKrw != null) m[k].pnlKrw = (m[k].pnlKrw || 0) + pnlKrw;
@@ -668,9 +683,11 @@ export default function EtfDashboard() {
       const pnlK = (val != null && cost != null) ? val - cost : (p.pnl_krw ?? null);
       push(p.ticker, p.name, val, l.pnlPct != null ? l.pnlPct : (p.pnl_pct ?? null), cost, pnlK);
     });
-    okHoldings.forEach((h) => { const mm = holdingMetrics(h); push(h.ticker, h.name, mm.valueKrw, mm.pnlPct, mm.costTotal, mm.pnlKrw); });
+    okHoldings.forEach((h) => { const mm = holdingMetrics(h); push(h.ticker, h.name, mm.valueKrw, mm.pnlPct, mm.costTotal, mm.pnlKrw, mm.acqFxMissing); });
     // 비율만 아는 항목은 costKrw가 없을 수 있음 → 총수익률(pnlPct)로 매수금액 역산 보조.
     return Object.values(m).map((x) => {
+      // [W1/자산] 취득환율 미입력 종목은 역산하지 않는다 — 달러 수익률로 역산하면 결국 '오늘 환율' 원가가 된다.
+      if (x.noKrwCost) return x;
       if (x.costKrw == null && x.pnlPct != null && x.valueKrw != null) x.costKrw = x.valueKrw / (1 + x.pnlPct / 100);
       if (x.pnlKrw == null && x.costKrw != null) x.pnlKrw = x.valueKrw - x.costKrw;
       return x;
@@ -1417,6 +1434,9 @@ export default function EtfDashboard() {
                               })()}
                             </span>
                             <span className="me-qty">{h.shares}주 · 평단 {h.avgCcy === "USD" ? "$" : ""}{h.avgPrice.toLocaleString()}{h.avgCcy === "KRW" ? "원" : ""}</span>
+                            {m.acqFxMissing && (
+                              <button type="button" className="me-acq miss" onClick={() => editHolding(h)}>취득환율 미입력 — 원화 손익 추정 제외 · 입력 ›</button>
+                            )}
                             {(h.buyDate || h.acqFx != null) && (
                               <span className="me-acq">취득 {h.buyDate || "—"}{h.avgCcy === "USD" && h.acqFx != null ? ` · ${Math.round(h.acqFx).toLocaleString()}원/$` : ""}</span>
                             )}
@@ -1943,6 +1963,7 @@ export default function EtfDashboard() {
         .mf-editing-sub { font-size: var(--fs-1); font-weight: 600; color: var(--color-ink-3); }
         .mf-note { font-size: var(--fs-1); color: var(--color-ink-3); line-height: 1.5; margin-top: 8px; word-break: keep-all; }
         .me-acq { font-size: var(--fs-1); color: var(--color-ink-3); font-variant-numeric: tabular-nums; }
+        .me-acq.miss { display: block; border: none; background: none; padding: 0; text-align: left; color: var(--color-warning-ink); font: inherit; font-size: var(--fs-1); font-weight: 700; cursor: pointer; }
         .mf-close { flex: none; width: 26px; height: 26px; border: none; background: var(--color-card-soft, var(--color-line)); border-radius: 50%; color: var(--color-ink-2); font-size: var(--fs-2); cursor: pointer; }
         .mf-tab { flex: 1 1 0; min-height: 36px; border: 1px solid var(--color-line); background: var(--color-card); color: var(--color-ink-2); border-radius: var(--radius-sm); font-size: var(--fs-2); font-weight: 700; font-family: var(--font-sans); cursor: pointer; }
         .mf-tab.on { border-color: var(--color-primary); color: var(--color-primary); background: var(--color-card-soft); }
