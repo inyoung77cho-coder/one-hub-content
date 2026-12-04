@@ -5,6 +5,13 @@
 #     이 워크플로는 과거 날짜 보정·재생성용 수동 실행(workflow_dispatch)만 남긴다. report_date 필수.
 #  2) 일지 수집 실패 시 stub 리포트를 만들지 않고 실패로 끝낸다(allow_stub=true 수동 실행만 예외).
 #  3) 텔레그램 → Discord 웹훅(#trading 성공 / #ops 실패). 실패를 삼키지 않는다. 웹훅 URL 은 출력하지 않는다.
+# [A5/리포트] 2026-12-04 — 템플릿 폴백(docx 지시 6).
+#  - Claude API 실패(401 등)는 리포트 실패가 아니다: 생성기가 'AI 인사이트 없음'+사유로 파일을 만든다.
+#  - 일지 없음(journal=missing)도 멈추지 않는다: ::warning:: 을 남기고 수치·보유·스케줄만 담은 템플릿
+#    리포트(본문 '일지 수집 실패')를 게시한다. 위 2)의 'stub 게시 금지'를 이 규칙으로 대체한다.
+#  - Verify file 의 '파일 없음 = 실패'는 유지(dry_run 은 미리보기 파일로 같은 판정).
+#  - 실패 경보(#ops)에 실패 단계·사유 한 줄, 성공 알림(#trading)에 품질 저하 사유를 덧붙인다.
+#  - 스케줄은 되살리지 않는다(EC2 정본 유지). 텔레그램 호출 없음.
 # 필요한 GitHub Secrets: CLAUDE_API_KEY, EC2_HOST, EC2_SSH_KEY, DISCORD_WEBHOOK_TRADING, DISCORD_WEBHOOK_OPS
 
 on:
@@ -19,7 +26,7 @@ on:
         required: false
         default: false
       allow_stub:
-        description: "일지가 없어도 stub 리포트를 게시(권장하지 않음)"
+        description: "(12-04부터 미사용 — 일지가 없으면 자동으로 템플릿 리포트를 게시한다. 기존 호출 호환용)"
         type: boolean
         required: false
         default: false
@@ -68,7 +75,8 @@ jobs:
         run: |
           echo "journal=missing" >> "$GITHUB_OUTPUT"
           if [ -z "$SSH_PRIVATE_KEY" ] || [ -z "$EC2_HOST" ]; then
-            echo "::warning::EC2_SSH_KEY / EC2_HOST 시크릿이 없어 일지를 가져오지 못했습니다"
+            echo "::warning::일지 수집 실패(EC2) — EC2_SSH_KEY / EC2_HOST 시크릿이 비어 있습니다"
+            echo "journal_reason=EC2 시크릿 없음" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mkdir -p ~/.ssh "$HOME/one_hub_journals"
@@ -79,23 +87,27 @@ jobs:
                 "$HOME/one_hub_journals/${REPORT_DATE}.md" 2>&1); then
             echo "journal=ok" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::일지 수집 실패(${REPORT_DATE}.md): ${OUT}"
+            echo "::warning::일지 수집 실패(EC2) ${REPORT_DATE}.md: ${OUT}"
+            echo "journal_reason=scp 실패" >> "$GITHUB_OUTPUT"
           fi
           if ! OUT=$(scp -i ~/.ssh/ec2_key.pem -o StrictHostKeyChecking=no -o ConnectTimeout=30 \
                 "${EC2_USER}@${EC2_HOST}:/home/ubuntu/trading.db" "$HOME/trading.db" 2>&1); then
             echo "::warning::trading.db 복사 실패 — DB 없이 생성: ${OUT}"
           fi
 
-      - name: Fail if journal missing
-        if: ${{ steps.fetch.outputs.journal != 'ok' && github.event.inputs.allow_stub != 'true' }}
+      # [A5] 일지 없음은 실패가 아니라 경고 — 템플릿 리포트로 계속 간다(본문에 '일지 수집 실패').
+      - name: Warn if journal missing
+        if: ${{ steps.fetch.outputs.journal != 'ok' }}
         env:
           REPORT_DATE: ${{ steps.date.outputs.report_date }}
+          REASON: ${{ steps.fetch.outputs.journal_reason }}
         run: |
-          echo "::error::${REPORT_DATE} 일지가 없어 리포트를 만들지 않습니다(stub 게시 금지). 강제하려면 allow_stub=true 로 수동 실행"
-          exit 1
+          echo "::warning::일지 수집 실패(EC2) — ${REPORT_DATE} journal=missing (${REASON:-사유 미상}). 템플릿 리포트로 게시합니다"
 
       - name: Generate report
+        id: generate
         env:
+          DAILY_PREVIEW_DIR: ${{ runner.temp }}/daily_preview
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           REPORT_DATE: ${{ steps.date.outputs.report_date }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
@@ -107,16 +119,30 @@ jobs:
           python daily_report_generator.py $ARGS
 
       - name: Verify file
+        id: verify
         env:
           REPORT_DATE: ${{ steps.date.outputs.report_date }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          PREVIEW_DIR: ${{ runner.temp }}/daily_preview
+          MODE: ${{ steps.generate.outputs.mode }}
+          INSIGHT: ${{ steps.generate.outputs.insight }}
+          INSIGHT_REASON: ${{ steps.generate.outputs.insight_reason }}
         run: |
-          if [ ! -f "content/daily/${REPORT_DATE}.md" ]; then
-            echo "::error::리포트 파일 없음: content/daily/${REPORT_DATE}.md"
+          # 파일 없음 = 실패(유지). dry_run 은 content/daily 대신 미리보기 파일로 같은 판정을 한다.
+          F="content/daily/${REPORT_DATE}.md"
+          if [ "$DRY_RUN" = "true" ]; then F="${PREVIEW_DIR}/${REPORT_DATE}.md"; fi
+          if [ ! -f "$F" ]; then
+            echo "::error::리포트 파일 없음: $F"
             exit 1
           fi
-          head -20 "content/daily/${REPORT_DATE}.md"
+          if [ "$INSIGHT" = "missing" ]; then
+            echo "::warning::AI 인사이트 없음 — ${INSIGHT_REASON:-사유 미상} (CLAUDE_API_KEY 점검)"
+          fi
+          echo "mode=${MODE:-?}"
+          head -20 "$F"
 
       - name: Commit and push
+        id: commit
         if: ${{ github.event.inputs.dry_run != 'true' }}
         env:
           REPORT_DATE: ${{ steps.date.outputs.report_date }}
@@ -138,19 +164,30 @@ jobs:
 
       # ── Discord 알림(#trading): 실패를 삼키지 않는다 — 여기서 실패하면 워크플로도 실패 ──
       - name: Discord notify
+        id: notify
         if: ${{ github.event.inputs.dry_run != 'true' }}
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_TRADING }}
           REPORT_DATE: ${{ steps.date.outputs.report_date }}
+          JOURNAL: ${{ steps.fetch.outputs.journal }}
+          JOURNAL_REASON: ${{ steps.fetch.outputs.journal_reason }}
+          INSIGHT: ${{ steps.generate.outputs.insight }}
+          INSIGHT_REASON: ${{ steps.generate.outputs.insight_reason }}
         run: |
           if [ -z "$WEBHOOK" ]; then
             echo "::error::DISCORD_WEBHOOK_TRADING 시크릿이 없습니다"
             exit 1
           fi
           python3 - "$REPORT_DATE" > /tmp/msg.json <<'PY'
-          import json, sys
+          import json, os, sys
           d = sys.argv[1]
-          print(json.dumps({"content": f"📰 **ONE-HUB Daily {d}** 게시 완료(수동 실행)\nhttps://one-hub.kr/daily/{d}",
+          notes = []
+          if os.environ.get("JOURNAL") != "ok":
+              notes.append("일지 수집 실패(" + (os.environ.get("JOURNAL_REASON") or "사유 미상") + ")")
+          if os.environ.get("INSIGHT") != "ok":
+              notes.append("AI 인사이트 없음(" + (os.environ.get("INSIGHT_REASON") or "사유 미상") + ")")
+          tail = ("\n⚠️ 템플릿/축소 리포트 — " + " · ".join(notes)) if notes else ""
+          print(json.dumps({"content": f"📰 **ONE-HUB Daily {d}** 게시 완료(수동 실행){tail}\nhttps://one-hub.kr/daily/{d}",
                             "username": "ONE-HUB Daily", "allowed_mentions": {"parse": []}}, ensure_ascii=False))
           PY
           curl --fail-with-body -sS -m 15 -H "Content-Type: application/json" --data @/tmp/msg.json "$WEBHOOK" > /dev/null
@@ -163,6 +200,15 @@ jobs:
           WEBHOOK_TRADING: ${{ secrets.DISCORD_WEBHOOK_TRADING }}
           REPORT_DATE: ${{ steps.date.outputs.report_date }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          S_DATE: ${{ steps.date.outcome }}
+          S_GENERATE: ${{ steps.generate.outcome }}
+          S_VERIFY: ${{ steps.verify.outcome }}
+          S_COMMIT: ${{ steps.commit.outcome }}
+          S_NOTIFY: ${{ steps.notify.outcome }}
+          JOURNAL: ${{ steps.fetch.outputs.journal }}
+          JOURNAL_REASON: ${{ steps.fetch.outputs.journal_reason }}
+          INSIGHT: ${{ steps.generate.outputs.insight }}
+          INSIGHT_REASON: ${{ steps.generate.outputs.insight_reason }}
         run: |
           WEBHOOK="${WEBHOOK_OPS:-$WEBHOOK_TRADING}"
           if [ -z "$WEBHOOK" ]; then
@@ -170,9 +216,23 @@ jobs:
             exit 0
           fi
           python3 - "${REPORT_DATE:-?}" "$RUN_URL" > /tmp/fail.json <<'PY'
-          import json, sys
+          import json, os, sys
           d, url = sys.argv[1], sys.argv[2]
-          print(json.dumps({"content": f"❌ **ONE-HUB Daily {d} 실패** — 일지 수집/생성/게시 중단\n{url}",
+          e = os.environ.get
+          # [A5] 실패 단계와 사유 한 줄 — 비밀값은 싣지 않는다(단계 결과·사유 문자열만).
+          if e("S_DATE") == "failure":       reason = "report_date 형식 오류"
+          elif e("S_GENERATE") == "failure": reason = "생성 스크립트 오류"
+          elif e("S_VERIFY") == "failure":   reason = "리포트 파일 없음"
+          elif e("S_COMMIT") == "failure":   reason = "main 커밋/푸시 실패"
+          elif e("S_NOTIFY") == "failure":   reason = "#trading 알림 실패"
+          else:                              reason = "준비 단계 실패"
+          extra = []
+          if e("JOURNAL") and e("JOURNAL") != "ok":
+              extra.append("일지 수집 실패(" + (e("JOURNAL_REASON") or "사유 미상") + ")")
+          if e("INSIGHT") == "missing":
+              extra.append("AI 인사이트 없음(" + (e("INSIGHT_REASON") or "사유 미상") + ")")
+          line = "사유: " + reason + (" · " + " · ".join(extra) if extra else "")
+          print(json.dumps({"content": f"❌ **ONE-HUB Daily {d} 실패** — {line}\n{url}",
                             "username": "ONE-HUB Ops", "allowed_mentions": {"parse": []}}, ensure_ascii=False))
           PY
           curl --fail-with-body -sS -m 15 -H "Content-Type: application/json" --data @/tmp/fail.json "$WEBHOOK" > /dev/null || true
