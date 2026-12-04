@@ -182,7 +182,9 @@ function AssetsMapPage() {
   const summaryCards = [
     { key: "stock", label: "📈 주식", val: bd.stock_uk != null ? Number(bd.stock_uk) : null, delta: delta?.stock, drift: (classDrift || []).find((d) => d.key === "stock"), series: (hist || []).map((h) => h.stock), href: "/pwa?tab=portfolio" },
     { key: "etf", label: "💹 ETF", val: bd.etf_uk != null ? Number(bd.etf_uk) : null, delta: delta?.etf, drift: (classDrift || []).find((d) => d.key === "etf"), series: (hist || []).map((h) => h.etf), href: "/pwa/etf" },
-    { key: "realestate", label: "🏠 부동산(투자)", val: invRealtyUk > 0.005 ? invRealtyUk : null, delta: delta?.realty, drift: (classDrift || []).find((d) => d.key === "realestate"), series: (hist || []).map((h) => h.realty), href: "/pwa/realestate" },
+    // [A1/자산 12-04] 값(투자 순액)과 델타·곡선을 같은 기준으로 — delta.realtyInv(투자 순액 델타). 전체 부동산(실거주 포함)
+    //   델타(delta.realty)를 붙이면 실거주 시세·보증금 변화가 '투자 부동산' 증감으로 보인다. 같은 기준이 없으면 null(표시 안 함).
+    { key: "realestate", label: "🏠 부동산(투자)", val: invRealtyUk > 0.005 ? invRealtyUk : null, delta: delta?.realtyInv ?? null, drift: (classDrift || []).find((d) => d.key === "realestate"), series: (hist || []).map((h) => h.realtyInv), href: "/pwa/realestate" },
   ];
   const [sumIdx, setSumIdx] = useState(0);
   const sumSwipe = useSwipeTabs({ index: sumIdx, count: summaryCards.length, onChange: setSumIdx });
@@ -333,7 +335,8 @@ function AssetsMapPage() {
                     {r.val != null ? uk(r.val) : <em>{emptyLabel(r.k)}</em>}
                     {(() => {
                       // CLASSES 키(stock/realestate/etf/cash) → delta 키(stock/realty/etf/cash)
-                      const dk = r.k === "realestate" ? "realty" : r.k;
+                      // [A1/자산] 부동산 행은 값과 같은 기준의 델타만 — 운용 뷰(값=투자 순액)는 realtyInv, 총자산 뷰(값=부동산 순액 전체)는 realty.
+                      const dk = r.k === "realestate" ? (useEx ? "realtyInv" : "realty") : r.k;
                       const dv = delta ? delta[dk] : null;
                       return dv != null && Math.abs(dv) >= 0.005
                         ? <span className={`as-rd ${dCls(dv)}`}>{dvUk(dv)}</span> : null;
