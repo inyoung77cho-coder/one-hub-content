@@ -25,7 +25,6 @@ import AssetMapTitle from "../../components/AssetMapTitle";
 import KisHoldingsCard, { deriveUrgency } from "../../components/shared/KisHoldingsCard";
 import ManualHoldingsCard from "../../components/shared/ManualHoldingsCard";
 import FeedbackButton from "../../components/FeedbackButton";
-import { getHomeScreen } from "../../lib/homeScreen"; // [S56-1] 첫 화면 설정('간단히'면 /pwa/home)
 
 const uk = (v) => (v == null ? "-" : `${Number(v).toFixed(2)}억`);
 // 백엔드가 positions를 문자열로 주는 경우가 있어 방어적으로 파싱(today.js와 동일 로직)
@@ -58,18 +57,20 @@ const CLASSES = [
   ["cash", "💵 현금", "var(--color-warning)", null],
 ];
 
-// [S56-1] 입구 가드 — 첫 화면 설정이 '간단히'(기본)면 /pwa/home 으로 replace 한다.
+// [S56-1] (12-04 B2 로 리다이렉트 해제 — 아래 주석) 입구 가드 — 첫 화면 설정이 '간단히'(기본)면 /pwa/home 으로 replace 한다.
 //   ★?full=1 은 항상 통과한다: 홈의 "전체 자산 화면 보기", 새 화면 ↔ 종전 화면 숫자 비교, 되돌리기 경로.
 //   ★push 가 아니라 replace(뒤로가기 핑퐁 없음). 라우터 준비(isReady) 뒤에 판정한다(딥링크 쿼리가 비어 보이는 순간에 튕기지 않게).
 //   ★판정 전에는 아무것도 그리지 않는다(종전 화면이 한 번 번쩍이지 않게). /pwa/home 은 여기로 되돌려 보내지 않는다(루프 없음).
+// [B2/자산 12-04] 가드 완화 — '간단히' 모드의 '홈 자동 진입'은 /pwa 진입(index.js → assetsHref())이 이미 맡는다.
+//   여기서 /pwa/home 으로 되돌리면 하단 탭·직접 URL·다른 화면 링크가 모두 튕겨 '고장'으로 읽혔다(12-04 실측).
+//   → 이 페이지는 더 이상 리다이렉트하지 않는다(?full=1 유무 무관). isReady 대기는 유지(첫 렌더 깜빡임 방지).
 export default function AssetsGate() {
   const router = useRouter();
   const [pass, setPass] = useState(false);
   useEffect(() => {
     if (!router.isReady) return;
-    if (router.query.full !== "1" && getHomeScreen() === "simple") { router.replace("/pwa/home"); return; }
     setPass(true);
-  }, [router.isReady, router.query.full]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [router.isReady]);
   if (!pass) return null;
   return <AssetsMapPage />;
 }
