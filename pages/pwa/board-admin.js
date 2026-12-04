@@ -181,7 +181,7 @@ export default function BoardAdmin() {
           <a href="/board-admin-guide.html" target="_blank" rel="noopener" className="ba-guide">📖 사용법 보기</a>
         </div>
         <h1>운영자 · 콘텐츠 관리</h1>
-        <p className="ba-sub">텔레그램 봇으로 올린 부동산 정보·리포트·뉴스를 확인·수정하고, 회원 목록·상태도 관리합니다. 콘텐츠 변경은 공개 화면에 곧바로 반영됩니다.</p>
+        <p className="ba-sub">뉴스는 앱에서 직접 등록하고, 등록된 뉴스와 그동안 모인 부동산 정보·리포트를 확인·수정하며, 회원 목록·상태도 관리합니다. 텔레그램 자동 수집은 계정 동결로 멈춰 있습니다. 콘텐츠 변경은 공개 화면에 곧바로 반영됩니다.</p>
       </header>
 
       <div className="ba-tabs">
