@@ -15,6 +15,7 @@ import { getHoldings, getOtherAssets, removeEtf, updateEtfAvg, removeOtherAsset,
 import { EtfForm } from "../../components/shared/AssetForms";
 import { classifyEtf } from "../../lib/etfClassify"; // [S45 SE] 투자지역(국내/해외) 분류
 import { logInterest } from "../../lib/interestLog"; // [S48-2] 연금 할 일 [완료] 성공 act(10)
+import { pensionSourceLabel, pensionIsStale, pensionCopy } from "../../lib/pensionCopy"; // [D2·D3/문구]
 
 const man = (v) => (v == null ? "-" : `${Math.round(Number(v) / 1e4).toLocaleString()}만`);
 const uk = (v, d = 2) => (v == null ? "-" : `${(Number(v) / 1e8).toFixed(d)}억`);
@@ -515,7 +516,7 @@ export default function PensionPage() {
         <>
           {/* 요약 히어로 — 다른 자산 페이지 히어로와 동일 스타일 */}
           <section className="hero">
-            <div className="pen-eyebrow"><span>📊 {acct.label} 평가</span><span className="pen-asof">기준일 {snap.base_date || snap.as_of} · {snap.source}</span></div>
+            <div className="pen-eyebrow"><span>📊 {acct.label} 평가</span><span className="pen-asof">기준일 {snap.base_date || snap.as_of}{snap.source ? ` · ${pensionSourceLabel(snap.source)}` : ""}{pensionIsStale(snap.base_date || snap.as_of) && <span className="pen-badge" style={{ marginLeft: 6, color: "var(--color-warning)", borderColor: "var(--color-warning)" }}>갱신 필요</span>}</span></div>
             <div className="pen-total">{uk(snap.total_value)}<span>원</span></div>
             <div className="pen-sub">{man(snap.total_value)}원</div>
             <div className="pen-rets">
@@ -568,9 +569,9 @@ export default function PensionPage() {
             <h2 className="pen-h">진단</h2>
             {cards && cards.length ? cards.map((c, i) => (
               <div key={i} className="pen-diag" style={{ borderLeftColor: P.SEV_COLOR[c.severity] }}>
-                <div className="pen-diag-h"><b>{c.title}</b><span className="pen-sev" style={{ color: P.SEV_COLOR[c.severity] }}>{c.severity}</span></div>
-                <div className="pen-diag-v">{c.value_label}</div>
-                {c.why && <div className="pen-muted">{c.why}</div>}
+                <div className="pen-diag-h"><b>{pensionCopy(c.title)}</b><span className="pen-sev" style={{ color: P.SEV_COLOR[c.severity] }}>{c.severity}</span></div>
+                <div className="pen-diag-v">{pensionCopy(c.value_label)}</div>
+                {c.why && <div className="pen-muted">{pensionCopy(c.why)}</div>}
               </div>
             )) : cardsStatus === "error" ? (
               /* [S38 EF-05] 조회 실패를 '데이터 없음'으로 바꾸지 않는다. */
@@ -588,9 +589,9 @@ export default function PensionPage() {
             <button className="pen-btn sm ghost" onClick={() => setGoalOpen(true)}>목표 설정{curPreset ? ` · ${curPreset}` : ""}</button>
           </div>
           <div className="pen-total sm">{man(household.total_value)}<span>원</span></div>
-          <div className="pen-muted">기준일 {household.base_date || "-"}</div>
+          <div className="pen-muted">기준일 {household.base_date || "-"}{pensionIsStale(household.base_date) && <span className="pen-badge" style={{ marginLeft: 6, color: "var(--color-warning)", borderColor: "var(--color-warning)" }}>갱신 필요</span>}</div>
           {(household.cards || []).slice(0, 3).map((c, i) => (
-            <div key={i} className="pen-hcard"><span style={{ color: P.SEV_COLOR[c.severity] }}>●</span> {c.title} · {c.value_label}</div>
+            <div key={i} className="pen-hcard"><span style={{ color: P.SEV_COLOR[c.severity] }}>●</span> {pensionCopy(c.title)} · {pensionCopy(c.value_label)}</div>
           ))}
         </section>
       )}
