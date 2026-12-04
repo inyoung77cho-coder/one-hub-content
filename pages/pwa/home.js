@@ -11,7 +11,7 @@ import Link from "next/link";
 import { getTrader, useTrader } from "../../lib/trader";
 import { getLedger } from "../../lib/ledger";
 import { retrySync, SYNC_EVENT } from "../../lib/syncManager"; // [S58/자산] [다시 시도]가 받아오기도 다시 · 받아오기 성공 시 다시 읽기
-import { recordSnapshot, getDelta, getHistory } from "../../lib/assetHistory"; // [S57-2] getHistory = 연결 안 될 때 '마지막 확인 값'
+import { recordSnapshot, getDelta, getHistory, snapOpExPension } from "../../lib/assetHistory"; // [S57-2] getHistory = 연결 안 될 때 '마지막 확인 값'
 import AppHeader from "../../components/AppHeader";
 import BottomNav from "../../components/BottomNav";
 import LastUpdated from "../../components/LastUpdated";
@@ -108,6 +108,10 @@ export default function HomeSimplePage() {
 
   const bd = (L && L.breakdown) || {};
   const opUk = num(bd.operating_uk);
+  // [A2/자산 12-05] 머리 숫자 = 운용자산(연금·실거주 제외) — 대표 결정(16.40억 아님, 11.53억). 원장 필드를 그대로 읽는다.
+  //   opUk(연금 포함)는 아래 슬롯·버니·주간 확장 판단이 쓰던 값이라 그대로 둔다(머리 숫자만 바꾼다).
+  const headUk = num(bd.operating_ex_pension_uk);
+  const penUk = num(bd.pension_uk);
   // [W1/자산] 첫 진입 — 로딩 중이거나 동기화 대기(pending) 원장이면 합계·자산군 숫자를 숨긴다(0·부분합 금지).
   const hideNums = status === "loading" || (L && L.sync_state === "pending");
   // [W1/자산] 부채·순자산 — 원장 필드만 읽는다(여기서 빼지 않는다). 부채 미입력·0 이면 블록 자체를 숨긴다.
@@ -123,8 +127,9 @@ export default function HomeSimplePage() {
 
   // 전일 대비 — 기존 delta.operating 경로 재사용. 정의가 바뀐 첫날 등 운용 델타가 없으면 총자산 델타로
   //   폴백하고 그 사실을 라벨에 밝힌다(assets.js·today.js 와 같은 규칙).
-  const dv = delta ? (delta.operating ?? delta.total ?? null) : null;
-  const basis = delta && delta.operating == null && dv != null ? " · 총자산 기준" : "";
+  //   [A2/자산 12-05] 머리 숫자와 같은 기준 — 운용자산(연금 제외) 델타. 없으면 총자산 델타로 폴백하고 라벨에 밝힌다.
+  const dv = delta ? (delta.operatingExPension ?? delta.total ?? null) : null;
+  const basis = delta && delta.operatingExPension == null && dv != null ? " · 총자산 기준" : "";
 
   const warns = ((L && L.warnings) || [])
     .filter((w) => w && w.excluded_from_totals === true)
@@ -179,7 +184,7 @@ export default function HomeSimplePage() {
           ) : syncState === "offline" ? (
             <div className="hm-empty">
               <div className="hm-ek">연결되지 않았습니다</div>
-              {lastSnap && <div className="hm-elast">마지막 확인 {lastSnap.date} · {uk(lastSnap.operating ?? lastSnap.total)}</div>}
+              {lastSnap && <div className="hm-elast">마지막 확인 {lastSnap.date} · {uk(snapOpExPension(lastSnap) ?? lastSnap.total)}</div>}
               <button type="button" className="hm-retry" onClick={() => { retrySync(); load(); }}>다시 시도</button>
             </div>
           ) : (
@@ -193,7 +198,7 @@ export default function HomeSimplePage() {
           )
         ) : (
         <div className="hm-big" aria-busy={status === "loading"}>
-          {hideNums || opUk == null && status === "loading" ? <span className="hm-wait">불러오는 중</span> : uk(opUk)}
+          {hideNums || headUk == null && status === "loading" ? <span className="hm-wait">불러오는 중</span> : uk(headUk)}
         </div>
         )}
         {warns.length > 0 && (
@@ -226,7 +231,7 @@ export default function HomeSimplePage() {
             <span className="hm-dlbl">{delta.days > 1 ? `${delta.days}일 전 대비` : "어제 대비"}{basis}</span>
           </div>
         )}
-        {hasResidence && <div className="hm-ex">실거주 {uk(residenceUk)} 제외</div>}
+        {(hasResidence || (penUk != null && penUk > 0.005)) && <div className="hm-ex">{[hasResidence ? `실거주 ${uk(residenceUk)}` : null, penUk != null && penUk > 0.005 ? `연금 ${uk(penUk)}` : null].filter(Boolean).join(" · ")} 제외</div>}{/* [A2/자산 12-05] 머리 숫자에서 뺀 것을 밝힌다 */}
         {showNet && (
           <dl className="hm-net" aria-label="총자산·부채·순자산">
             <div><dt>총자산</dt><dd>{uk(totalUk)}</dd></div>

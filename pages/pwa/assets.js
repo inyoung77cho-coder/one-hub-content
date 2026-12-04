@@ -385,11 +385,11 @@ function AssetsMapPage() {
           {/* [S22-7] 위계 전환 — 실제 판단 대상인 '운용자산'을 헤드라인으로. 총자산·실거주는 그 아래.
               (실거주가 없으면 운용=총자산이라 종전과 동일하게 총자산만 크게 보인다.) */}
           {/* [2026-09-27 사용자 지시] 운용자산 라벨(실거주 제외)은 윗줄, 금액은 한 줄로 크게 강조 — 아래 작은 안내문 삭제(툴팁만 유지) */}
-          {/* [A2/자산] 이 큰 숫자는 opTotal(operating_uk, 연금 포함)이라 '총자산'이라 부르지 않는다(총자산 = 연금 제외, 12-04).
-              숫자 자체를 어느 값으로 할지는 홈 머리 숫자와 함께 대표 결정 대기 — 여기서는 라벨만 바로잡는다. */}
-          <div className="as-total-lbl2">운용자산 {hasResidence && <span className="as-ex">· 실거주 제외</span>}</div>
+          {/* [A2/자산 12-05] 큰 숫자 = 운용자산(연금·실거주 제외, opExPen = 원장 operating_ex_pension_uk) — 대표 결정 12-05.
+              홈·오늘 머리 숫자와 같은 필드이고 비중 분모와도 같은 값이다. 연금은 아래 '별도' 줄로만. */}
+          <div className="as-total-lbl2">운용자산 <span className="as-ex">· {hasResidence ? "연금·실거주 제외" : "연금 제외"}</span></div>
           <div className="as-total">
-            <b title="주식·ETF·부동산·현금·연금 각각을 억 단위 소수 둘째 자리에서 반올림한 뒤 더합니다.">{uk(opTotal)}</b>
+            <b title="주식·ETF·부동산·현금 각각을 억 단위 소수 둘째 자리에서 반올림한 뒤 더합니다(연금·실거주 제외).">{uk(opExPen)}</b>
             {at && <span className="as-fresh"><LastUpdated timestamp={at} onRefresh={load} /></span>}
           </div>
           {/* [A2/자산 12-04] 총자산 = total_uk 그대로(연금 제외 — 홈 '총자산'과 같은 원장 필드). 연금은 '별도'.
@@ -420,8 +420,8 @@ function AssetsMapPage() {
           )}
           {/* [S24-1] 전일 대비(운용 우선·구스냅샷은 총자산 폴백+라벨) + 단위 일관 30일 곡선. */}
           {(() => {
-            const dv = hasResidence ? (delta?.operating ?? delta?.total ?? null) : (delta?.total ?? null);
-            const basis = (hasResidence && delta?.operating == null && dv != null) ? " · 총자산 기준" : "";
+            const dv = hasResidence ? (delta?.operatingExPension ?? delta?.total ?? null) : (delta?.total ?? null); // [A2/자산 12-05] 큰 숫자와 같은 기준
+            const basis = (hasResidence && delta?.operatingExPension == null && dv != null) ? " · 총자산 기준" : "";
             const series = getAssetSeries(getTrader(), hasResidence).slice(-30);
             if (dv != null) return (
               <div className="as-trend">
