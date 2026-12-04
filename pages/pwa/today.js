@@ -792,7 +792,7 @@ export default function TodayPage({ announcements = [] }) {
               <div className="tds-more">
                 {etfRebalMsg ? (
                   <button type="button" className="tds-morerow" onClick={() => router.push("/pwa/etf?etf=rec")}>
-                    <span className="tds-mk">📊 ETF</span><span className="tds-mv">{etfRebalMsg}</span>
+                    <span className="tds-mk">📊 배분</span><span className="tds-mv">{etfRebalMsg}</span>
                   </button>
                 ) : (
                   <button type="button" className="tds-morerow" onClick={() => router.push("/pwa/etf?etf=rec")}>

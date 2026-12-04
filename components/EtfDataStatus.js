@@ -1,12 +1,13 @@
 // [ETF Phase4] 데이터 갱신현황 — 수집기별 마지막 실행(성공/실패)·시세/환율/마스터 최신성.
 //   /api/pwa/etf/status(onehub-etf collection_log) 를 읽어 정직하게 표시(실패도 노출).
 import { useEffect, useState } from "react";
+import { cachedJson } from "../lib/quoteCache"; // [D6/문구] 화면 환산 환율(/api/fx/usdkrw) — ETF 상단·원장과 같은 값
 
 const COLLECTOR_KO = {
   daily_price: "해외 ETF 시세(KIS)",
   manual_price: "해외 ETF 시세(수동)",
   domestic_price: "국내 ETF 시세",
-  manual_fx: "환율(USD/KRW)",
+  manual_fx: "환율(서버 수집·리포트용)",
   sample_holdings: "샘플 보유",
   etf_master: "ETF 마스터",
 };
@@ -22,9 +23,33 @@ function ago(ts) {
   } catch (e) { return ""; }
 }
 
+// [D6/문구] 수집시각(run_at)은 SQLite datetime('now') = UTC 문자열 → KST 로 바꿔 "MM-DD HH:mm KST" 로 표시(UTC 는 title 에 병기).
+function kstStamp(ts) {
+  if (!ts) return "";
+  const t = new Date(String(ts).replace(" ", "T") + "Z").getTime();
+  if (!Number.isFinite(t)) return String(ts).slice(5, 16);
+  const k = new Date(t + 9 * 3600000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(k.getUTCMonth() + 1)}-${p(k.getUTCDate())} ${p(k.getUTCHours())}:${p(k.getUTCMinutes())} KST`;
+}
+// [D6/문구] 날짜(YYYY-MM-DD)만 있는 값은 KST 달력 기준으로 며칠 전인지 센다(UTC 자정으로 읽으면 하루 어긋난다).
+function agoDate(ymd) {
+  const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return "";
+  const k = new Date(Date.now() + 9 * 3600000);
+  const d = Math.round((Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate()) - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 86400000);
+  if (d <= 0) return "오늘";
+  if (d === 1) return "어제";
+  return `${d}일 전`;
+}
+
 export default function EtfDataStatus() {
   const [st, setSt] = useState(null);
   const [err, setErr] = useState(false);
+  const [fx, setFx] = useState(null); // [D6/문구] { rate, date, source } — 화면 환산에 실제로 쓰는 환율
+  useEffect(() => {
+    cachedJson("/api/fx/usdkrw").then((d) => { if (d?.ok) setFx(d); }).catch(() => {});
+  }, []);
   useEffect(() => {
     let alive = true;
     fetch("/api/pwa/etf/status")
@@ -48,7 +73,7 @@ export default function EtfDataStatus() {
         <>
           <div className="eds-top">
             <div className="eds-chip"><span>ETF 시세</span><b>{st.nav_date || "-"}</b><em>{ago(st.nav_date + " 00:00:00")}</em></div>
-            <div className="eds-chip"><span>환율</span><b>{st.fx_date || "-"}</b><em>{ago(st.fx_date + " 00:00:00")}</em></div>
+            <div className="eds-chip"><span>환율</span><b>{fx?.date || "-"}</b><em>{fx?.date ? agoDate(fx.date) : "확인 중"}</em></div>
             <div className="eds-chip"><span>종목 마스터</span><b>{st.master_count?.toLocaleString?.() || st.master_count || "-"}</b><em>종목</em></div>
           </div>
           <div className="eds-list">
@@ -56,7 +81,7 @@ export default function EtfDataStatus() {
               <div className={`eds-row ${c.status === "OK" ? "ok" : "fail"}`} key={i}>
                 <span className="eds-dot" />
                 <span className="eds-nm">{COLLECTOR_KO[c.collector] || c.collector}</span>
-                <span className="eds-when">{String(c.run_at || "").slice(5, 16)} <em>{ago(c.run_at)}</em></span>
+                <span className="eds-when" title={c.run_at ? `${String(c.run_at).slice(0, 16)} UTC` : undefined}>{kstStamp(c.run_at)} <em>{ago(c.run_at)}</em></span>
                 <span className="eds-st">{c.status === "OK" ? `✓ ${c.rows || 0}건` : "⚠ 실패"}</span>
               </div>
             ))}
@@ -64,8 +89,8 @@ export default function EtfDataStatus() {
           {cols.some((c) => c.status !== "OK") && (
             <div className="eds-warn">일부 수집이 실패했습니다 — 실시간 시세는 조회 시 별도 보정되지만, 최신 종가 반영이 지연될 수 있습니다.</div>
           )}
-          <div className="eds-note">💱 <b>환율(fx)</b>은 원/달러(USD/KRW) 시세입니다 — 해외 ETF 평가액을 원화로 환산할 때 씁니다.</div>
-          <div className="eds-note">시세는 화면 조회 시 실시간 재조회됩니다. 위 날짜는 서버 수집 기준 · {st.server_time}.</div>
+          <div className="eds-note">💱 <b>환율(fx)</b>은 원/달러(USD/KRW) 시세입니다 — 해외 ETF 평가액을 원화로 환산할 때 씁니다.{fx?.rate ? ` 화면 환산값 ${Number(fx.rate).toLocaleString(undefined, { maximumFractionDigits: 2 })}원 · ${fx.date || "기준일 미확인"} 기준${fx.source ? ` · ${fx.source}` : ""}(상단 환율과 같은 값).` : ""}</div>
+          <div className="eds-note">시세는 화면 조회 시 실시간 재조회됩니다. ETF 시세 날짜·수집 목록은 서버 수집 기준 · {st.server_time}.</div>
         </>
       )}
       <style jsx>{`
