@@ -25,7 +25,6 @@ import AssetMapTitle from "../../components/AssetMapTitle";
 import KisHoldingsCard, { deriveUrgency } from "../../components/shared/KisHoldingsCard";
 import ManualHoldingsCard from "../../components/shared/ManualHoldingsCard";
 import FeedbackButton from "../../components/FeedbackButton";
-import { getHomeScreen } from "../../lib/homeScreen"; // [S56-1] 첫 화면 설정('간단히'면 /pwa/home)
 
 const uk = (v) => (v == null ? "-" : `${Number(v).toFixed(2)}억`);
 // 백엔드가 positions를 문자열로 주는 경우가 있어 방어적으로 파싱(today.js와 동일 로직)
@@ -50,24 +49,28 @@ const dCls = (v) => (v == null ? "" : v > 0.004 ? "up" : v < -0.004 ? "down" : "
 
 // 자산군 메타(라벨·색·링크) — [순서변경] 주식 hooking → 부동산·주식 AI가 유료 전환점 → ETF → 현금
 const CLASSES = [
-  ["stock", "📈 주식", "var(--color-primary)", "/pwa?tab=portfolio"],
+  // [A3/자산 12-04] 원장 stock_uk 는 KIS 계좌 평가액(tot_evlu_amt = 보유 평가 + 예수금) + 직접입력이라 예수금이 섞여 있다.
+  //   예수금을 현금으로 옮기면 total_uk 반올림이 흔들리고 onboard 현금과 이중계상 여부를 알 수 없어, 라벨 대안을 쓴다.
+  ["stock", "📈 주식(계좌 평가액)", "var(--color-primary)", "/pwa?tab=portfolio"],
   ["realestate", "🏠 부동산", "var(--color-success)", "/pwa/realestate"],
   ["etf", "💹 ETF", "var(--color-etf, var(--color-primary))", "/pwa/etf"],
   ["cash", "💵 현금", "var(--color-warning)", null],
 ];
 
-// [S56-1] 입구 가드 — 첫 화면 설정이 '간단히'(기본)면 /pwa/home 으로 replace 한다.
+// [S56-1] (12-04 B2 로 리다이렉트 해제 — 아래 주석) 입구 가드 — 첫 화면 설정이 '간단히'(기본)면 /pwa/home 으로 replace 한다.
 //   ★?full=1 은 항상 통과한다: 홈의 "전체 자산 화면 보기", 새 화면 ↔ 종전 화면 숫자 비교, 되돌리기 경로.
 //   ★push 가 아니라 replace(뒤로가기 핑퐁 없음). 라우터 준비(isReady) 뒤에 판정한다(딥링크 쿼리가 비어 보이는 순간에 튕기지 않게).
 //   ★판정 전에는 아무것도 그리지 않는다(종전 화면이 한 번 번쩍이지 않게). /pwa/home 은 여기로 되돌려 보내지 않는다(루프 없음).
+// [B2/자산 12-04] 가드 완화 — '간단히' 모드의 '홈 자동 진입'은 /pwa 진입(index.js → assetsHref())이 이미 맡는다.
+//   여기서 /pwa/home 으로 되돌리면 하단 탭·직접 URL·다른 화면 링크가 모두 튕겨 '고장'으로 읽혔다(12-04 실측).
+//   → 이 페이지는 더 이상 리다이렉트하지 않는다(?full=1 유무 무관). isReady 대기는 유지(첫 렌더 깜빡임 방지).
 export default function AssetsGate() {
   const router = useRouter();
   const [pass, setPass] = useState(false);
   useEffect(() => {
     if (!router.isReady) return;
-    if (router.query.full !== "1" && getHomeScreen() === "simple") { router.replace("/pwa/home"); return; }
     setPass(true);
-  }, [router.isReady, router.query.full]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [router.isReady]);
   if (!pass) return null;
   return <AssetsMapPage />;
 }
@@ -168,6 +171,9 @@ function AssetsMapPage() {
   const hasResidence = residenceUk > 0.005;
   const opTotal = bd.operating_uk != null ? Number(bd.operating_uk) : Math.max(0, total - residenceUk);        // 운용 가능 자산
   const useEx = exRes && hasResidence;                        // 실거주 제외 뷰 활성
+  // [A3/자산 12-04] 한 화면의 비중 분모 = 원장 operating_ex_pension_uk(운용자산, 연금·실거주 제외) 하나.
+  //   도넛(mapDenom)·목표 배분(classDrift)·인사이트(crossInsight.share 기본 분모)가 모두 이 값을 쓴다.
+  const opExPen = bd.operating_ex_pension_uk != null ? Number(bd.operating_ex_pension_uk) : Math.max(0, total - residenceUk);
   // [S22-4] 자산군 목표 배분 — 운용 breakdown(실거주 제외)으로 이탈(%p) 계산.
   const opClass = {
     stock: bd.stock_uk != null ? Number(bd.stock_uk) : 0,
@@ -176,13 +182,15 @@ function AssetsMapPage() {
     cash: bd.cash_uk != null ? Number(bd.cash_uk) : 0,
   };
   const targetClass = getTargetClass();
-  const classDrift = computeClassDrift(opClass, targetClass);
+  const classDrift = computeClassDrift(opClass, targetClass, opExPen);
   const classDriftMsg = topDriftMessage(classDrift);
   // [S25-4] 자산군 요약 카드 3장 — 좌우 스와이프로 이 카드만 전환(페이지 이동은 '상세 보기' 클릭만).
   const summaryCards = [
-    { key: "stock", label: "📈 주식", val: bd.stock_uk != null ? Number(bd.stock_uk) : null, delta: delta?.stock, drift: (classDrift || []).find((d) => d.key === "stock"), series: (hist || []).map((h) => h.stock), href: "/pwa?tab=portfolio" },
+    { key: "stock", label: "📈 주식(계좌 평가액)", val: bd.stock_uk != null ? Number(bd.stock_uk) : null, delta: delta?.stock, drift: (classDrift || []).find((d) => d.key === "stock"), series: (hist || []).map((h) => h.stock), href: "/pwa?tab=portfolio" },
     { key: "etf", label: "💹 ETF", val: bd.etf_uk != null ? Number(bd.etf_uk) : null, delta: delta?.etf, drift: (classDrift || []).find((d) => d.key === "etf"), series: (hist || []).map((h) => h.etf), href: "/pwa/etf" },
-    { key: "realestate", label: "🏠 부동산(투자)", val: invRealtyUk > 0.005 ? invRealtyUk : null, delta: delta?.realty, drift: (classDrift || []).find((d) => d.key === "realestate"), series: (hist || []).map((h) => h.realty), href: "/pwa/realestate" },
+    // [A1/자산 12-04] 값(투자 순액)과 델타·곡선을 같은 기준으로 — delta.realtyInv(투자 순액 델타). 전체 부동산(실거주 포함)
+    //   델타(delta.realty)를 붙이면 실거주 시세·보증금 변화가 '투자 부동산' 증감으로 보인다. 같은 기준이 없으면 null(표시 안 함).
+    { key: "realestate", label: "🏠 부동산(투자)", val: invRealtyUk > 0.005 ? invRealtyUk : null, delta: delta?.realtyInv ?? null, drift: (classDrift || []).find((d) => d.key === "realestate"), series: (hist || []).map((h) => h.realtyInv), href: "/pwa/realestate" },
   ];
   const [sumIdx, setSumIdx] = useState(0);
   const sumSwipe = useSwipeTabs({ index: sumIdx, count: summaryCards.length, onChange: setSumIdx });
@@ -199,21 +207,24 @@ function AssetsMapPage() {
 
   // 자산 지도/쏠림 진단만 뷰에 따라 분모가 바뀐다(총자산 헤드라인은 항상 total 유지 = 단일 소스).
   // [2026-09-27] 연금(개인연금+퇴직연금)을 자산 지도에 별도 자산군으로 추가(ETF '현재투자'와 구분).
-  // [S46 R0] 연금은 원장(breakdown.pension_uk)에서 읽는다. opTotal(operating_uk)엔 이미 연금이 들어 있으므로
-  //   운용 뷰에서는 다시 더하지 않는다(더하면 연금 이중계산). 총자산 뷰의 '+ penVal' 은 total_uk 가 아직 연금
-  //   제외라 남겨 둔다(total_uk 정의 변경 = S46 §6 결정 대기).
+  // [S46 R0] 연금은 원장(breakdown.pension_uk)에서 읽는다.
+  // [A2/자산 12-04 확정] 총자산 = 연금 제외(S46 §6 결정이 12-04 에 났다). 자산 지도는 total_uk 를 그대로 쓰고
+  //   '+ penVal' 합산을 없앴다. 연금은 도넛·비중에 넣지 않고 아래 '별도' 행으로만 둔다.
+  //   운용 뷰 분모도 연금 제외(operating_ex_pension_uk = 총자산 − 실거주) — 분자(주식·ETF·부동산·현금)에 연금이 없으므로
+  //   분모에도 없어야 합이 100% 가 된다. operating_uk(연금 포함)는 헤드라인 숫자로만 남는다(홈과 같은 값 — 대표 결정 대기).
   const penVal = bd.pension_uk != null && Number(bd.pension_uk) > 0.005 ? Number(bd.pension_uk) : 0;
-  const penRow = { k: "pension", label: "🏦 연금", color: "var(--color-ink-3)", href: "/pwa/pension", val: penVal > 0 ? penVal : null };
-  const mapDenom = useEx ? opTotal : total + penVal;
-  const mapRows = [
-    ...(useEx
+  const mapDenom = useEx ? opExPen : total;
+  const mapRows = (useEx
       ? rows.map((r) => (r.k === "realestate"
           ? { ...r, label: "🏠 부동산(투자)", val: invRealtyUk > 0.005 ? invRealtyUk : null }
           : r))
       : rows
-    ).filter((r) => !(useEx && r.k === "realestate" && !(invRealtyUk > 0.005))),
-    ...(penVal > 0 ? [penRow] : []),
-  ];
+    ).filter((r) => !(useEx && r.k === "realestate" && !(invRealtyUk > 0.005)));
+  // [A2/자산] 각주 전용 참고값 — 합계·순자산·비중 어디에도 쓰지 않는다(표시 한 줄뿐).
+  const totalWithPenRef = penVal > 0 && assets?.total_uk != null ? Math.round((total + penVal) * 100) / 100 : null;
+  const debtUk = bd.debt_uk != null ? Number(bd.debt_uk) : null;
+  const netUk = bd.net_uk != null ? Number(bd.net_uk) : null;
+  const showNet = status === "ok" && assets?.total_uk != null && debtUk != null && debtUk > 0.005 && netUk != null;
   const pctOf = (v) => (mapDenom > 0 && v != null ? (v / mapDenom) * 100 : 0);
   // [S19-1] 값이 없다고 다 '미입력'이 아니다. 실거주만 있고 투자용 부동산이 없으면 '미입력'이 아니라
   //   설계상 운용자산에서 뺀 것이다 — 그 차이를 라벨로 구분한다(사용자 지적: 실거주는 투자자산 제외).
@@ -298,8 +309,12 @@ function AssetsMapPage() {
             <div className="as-vc-acct">
               {/* [사용자 지시] 아래 범례(억 단위)와 달리 이 큰 숫자는 원 단위로 정확히 표기 —
                   자산군 라벨도 함께 표시해 무엇의 금액인지 분명히 한다. */}
-              <div className="as-vc-acct-lbl">📈 주식</div>
+              <div className="as-vc-acct-lbl">📈 주식(계좌 평가액)</div>
               <div className="as-vc-acct-total">{bd.stock_uk != null ? `${(bd.stock_won ?? Math.round(Number(bd.stock_uk) * 1e8)).toLocaleString()}원` : "-"}</div>
+              {/* [A3/자산] 예수금이 주식 금액에 들어 있다는 사실을 숫자 옆에서 밝힌다(백엔드 KIS 값이 합산된 경우만). */}
+              {Number(dash?.balance?.cash) > 0 && String(assets?.sources?.stock || "").includes("backend") && (
+                <div className="as-vc-acct-sub">KIS 예수금 {Math.round(Number(dash.balance.cash)).toLocaleString()}원 포함</div>
+              )}
               {dash?.balance?.unrealized_pnl != null && (
                 <div className="as-vc-acct-sub">
                   평가손익(KIS 연동) <b className={dash.balance.unrealized_pnl >= 0 ? "up" : "dn"}>{dash.balance.unrealized_pnl >= 0 ? "+" : ""}{dash.balance.unrealized_pnl.toLocaleString()}원</b>
@@ -329,7 +344,8 @@ function AssetsMapPage() {
                     {r.val != null ? uk(r.val) : <em>{emptyLabel(r.k)}</em>}
                     {(() => {
                       // CLASSES 키(stock/realestate/etf/cash) → delta 키(stock/realty/etf/cash)
-                      const dk = r.k === "realestate" ? "realty" : r.k;
+                      // [A1/자산] 부동산 행은 값과 같은 기준의 델타만 — 운용 뷰(값=투자 순액)는 realtyInv, 총자산 뷰(값=부동산 순액 전체)는 realty.
+                      const dk = r.k === "realestate" ? (useEx ? "realtyInv" : "realty") : r.k;
                       const dv = delta ? delta[dk] : null;
                       return dv != null && Math.abs(dv) >= 0.005
                         ? <span className={`as-rd ${dCls(dv)}`}>{dvUk(dv)}</span> : null;
@@ -338,6 +354,15 @@ function AssetsMapPage() {
                   <span className="as-rp">{r.val != null ? `${pctOf(r.val).toFixed(1)}%` : ""}</span>
                 </div>
               ))}
+              {/* [A2/자산 12-04] 연금은 총자산·비중에 넣지 않는 별도 행(도넛 밖). */}
+              {penVal > 0 && (
+                <div className="as-row ex">
+                  <span className="as-dotc" style={{ background: "var(--color-ink-3)" }} />
+                  <span className="as-rl">🏦 연금</span>
+                  <span className="as-rv">{uk(penVal)}</span>
+                  <span className="as-rp">별도</span>
+                </div>
+              )}
               {/* [§3.1] 실거주는 운용 분모에서 빠진 '못 파는 자산'으로 별도 표기(회색). */}
               {useEx && (
                 <div className="as-row ex">
@@ -349,6 +374,8 @@ function AssetsMapPage() {
               )}
             </div>
           </div>
+          {/* [A3/자산] 비중의 분모를 밝힌다 — 도넛·목표 배분·인사이트 공통(실거주 없으면 운용자산 = 총자산). */}
+          <p style={{ margin: "8px 2px 0", fontSize: "0.68rem", color: "var(--color-ink-3)" }}>비중 기준: {useEx ? "운용자산(연금·실거주 제외)" : "총자산(연금 제외)"} {uk(mapDenom)}</p>
           <button className="as-add" onClick={() => setQaOpen(true)}>＋ 자산 추가·수정</button>
         </section>
 
@@ -358,17 +385,32 @@ function AssetsMapPage() {
           {/* [S22-7] 위계 전환 — 실제 판단 대상인 '운용자산'을 헤드라인으로. 총자산·실거주는 그 아래.
               (실거주가 없으면 운용=총자산이라 종전과 동일하게 총자산만 크게 보인다.) */}
           {/* [2026-09-27 사용자 지시] 운용자산 라벨(실거주 제외)은 윗줄, 금액은 한 줄로 크게 강조 — 아래 작은 안내문 삭제(툴팁만 유지) */}
-          <div className="as-total-lbl2">{hasResidence ? <>운용자산 <span className="as-ex">· 실거주 제외</span></> : "총자산"}</div>
+          {/* [A2/자산] 이 큰 숫자는 opTotal(operating_uk, 연금 포함)이라 '총자산'이라 부르지 않는다(총자산 = 연금 제외, 12-04).
+              숫자 자체를 어느 값으로 할지는 홈 머리 숫자와 함께 대표 결정 대기 — 여기서는 라벨만 바로잡는다. */}
+          <div className="as-total-lbl2">운용자산 {hasResidence && <span className="as-ex">· 실거주 제외</span>}</div>
           <div className="as-total">
             <b title="주식·ETF·부동산·현금·연금 각각을 억 단위 소수 둘째 자리에서 반올림한 뒤 더합니다.">{uk(opTotal)}</b>
             {at && <span className="as-fresh"><LastUpdated timestamp={at} onRefresh={load} /></span>}
           </div>
-          {hasResidence && (
+          {/* [A2/자산 12-04] 총자산 = total_uk 그대로(연금 제외 — 홈 '총자산'과 같은 원장 필드). 연금은 '별도'.
+              연금 포함 값은 각주 한 줄(참고)로만 — 합계·순자산 계산에는 쓰지 않는다. */}
+          {(hasResidence || penVal > 0) && (
             <div className="as-subtotals" style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "2px 0 4px", fontSize: "0.74rem", color: "var(--color-ink-3)" }}>
-              <span>총자산 <b style={{ color: "var(--color-ink-2)", fontVariantNumeric: "tabular-nums" }}>{uk(total + penVal)}</b></span>
-              {penVal > 0 && <span>🏦 연금 {uk(penVal)}</span>}
-              <span>🔑 실거주 {uk(residenceUk)} · <span style={{ color: "var(--color-ink-3)" }}>못 파는 자산</span></span>
+              <span>총자산 <b style={{ color: "var(--color-ink-2)", fontVariantNumeric: "tabular-nums" }}>{uk(total)}</b></span>
+              {penVal > 0 && <span>🏦 연금 {uk(penVal)} · 별도</span>}
+              {hasResidence && <span>🔑 실거주 {uk(residenceUk)} · <span style={{ color: "var(--color-ink-3)" }}>못 파는 자산</span></span>}
             </div>
+          )}
+          {/* [A2/자산] 부채·순자산 — 홈과 같은 원장 필드(breakdown.debt_uk·net_uk)를 읽기만 한다(여기서 빼지 않는다).
+              부채 미입력·0 이면 숨긴다(홈 showNet 과 같은 규칙). */}
+          {showNet && (
+            <div className="as-net" style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "0 0 4px", fontSize: "0.74rem", color: "var(--color-ink-3)" }}>
+              <span>부채 <b style={{ color: "var(--color-danger)", fontVariantNumeric: "tabular-nums" }}>−{uk(debtUk)}</b></span>
+              <span>순자산 <b style={{ color: "var(--color-ink)", fontVariantNumeric: "tabular-nums" }}>{uk(netUk)}</b></span>
+            </div>
+          )}
+          {totalWithPenRef != null && (
+            <div className="as-penref" style={{ margin: "0 0 4px", fontSize: "0.66rem", color: "var(--color-ink-3)" }}>연금 포함 시 {uk(totalWithPenRef)}(참고)</div>
           )}
           {/* [S22-7] 오늘의 한 수 — 가장 급한 신호 하나만(지금은 목표 배분 이탈 기준, S22-4). 없으면 침묵. */}
           {classDriftMsg && classDriftMsg.tone === "warn" && classDriftMsg.top && (
@@ -457,7 +499,7 @@ function AssetsMapPage() {
         {/* [S22-4] 자산군 목표 배분 — 미설정이면 설정 유도(추측 기본값 없음), 설정 시 이탈(%p) 표시.
             분모는 운용자산(실거주 제외). '비중'이 아니라 '차이'를 말한다. */}
         <section className="card">
-          <div style={{ fontSize: "0.86rem", fontWeight: 800, marginBottom: 10 }}>🎯 목표 배분 <span style={{ fontWeight: 600, color: "var(--color-ink-3)", fontSize: "0.72rem" }}>운용자산 기준 · 실거주 제외</span></div>
+          <div style={{ fontSize: "0.86rem", fontWeight: 800, marginBottom: 10 }}>🎯 목표 배분 <span style={{ fontWeight: 600, color: "var(--color-ink-3)", fontSize: "0.72rem" }}>운용자산 기준 · 연금·실거주 제외</span></div>
           {targetClass ? (
             <>
               {classDriftMsg && <p style={{ margin: "0 0 10px", fontSize: "0.82rem", fontWeight: 700, color: classDriftMsg.tone === "warn" ? "var(--color-warn, #d97706)" : "var(--color-ink-2)" }}>{classDriftMsg.tone === "warn" ? "⚠ " : "✓ "}{classDriftMsg.text}</p>}
