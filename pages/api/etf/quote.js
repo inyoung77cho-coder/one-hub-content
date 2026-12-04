@@ -57,12 +57,25 @@ async function fromYahoo(ysym) {
   }
   if (!Number.isFinite(price) || price <= 0) return null;
   const date = ts ? new Date(ts * 1000).toISOString().slice(0, 10) : null;
-  // [S30-2] 전일 종가 — meta.chartPreviousClose(정규장 기준 전일 종가) 우선. 등락률 계산용.
-  //   추가 요청 없이 이미 받은 range=5d 응답의 meta 에서 그대로 읽는다.
-  let prevClose = Number(meta?.chartPreviousClose);
-  if (!Number.isFinite(prevClose) || prevClose <= 0) prevClose = Number(meta?.previousClose);
-  if (!Number.isFinite(prevClose) || prevClose <= 0) prevClose = null;
-  return { price, date, currency: meta?.currency || null, marketState: state || null, prevClose };
+  // [A4/12-04] 전일 종가 — range=5d 일봉 시계열에서 '가격 거래일 직전' 종가를 읽는다.
+  //   ★meta.chartPreviousClose 는 '차트 구간 시작 전' 종가(=5거래일 전)다. 이를 전일 종가로 써서
+  //     SK하이닉스 1,337,000→1,253,000(−6.3%)이 1,110,000 기준 +12.9% 로 뒤집혔다(12-04 실측). 쓰지 않는다.
+  //   시계열에서 못 찾으면 meta.previousClose, 그것도 없으면 null(등락 미상 — 추정하지 않는다).
+  const off = Number(meta?.gmtoffset) || 0;
+  const localDay = (t) => new Date((Number(t) + off) * 1000).toISOString().slice(0, 10);
+  const priceDay = ts ? localDay(ts) : null;
+  let prevClose = null;
+  const tsArr = Array.isArray(res?.timestamp) ? res.timestamp : [];
+  const closes = res?.indicators?.quote?.[0]?.close || [];
+  if (priceDay) {
+    for (let i = tsArr.length - 1; i >= 0; i--) {
+      const c = Number(closes[i]);
+      if (localDay(tsArr[i]) < priceDay && Number.isFinite(c) && c > 0) { prevClose = c; break; }
+    }
+  }
+  if (prevClose == null) { const pc = Number(meta?.previousClose); prevClose = Number.isFinite(pc) && pc > 0 ? pc : null; }
+  const asOf = ts ? new Date(ts * 1000).toISOString() : null; // [A4] 시세 시각(소스 기준) — 스냅샷에 source 와 함께 남긴다
+  return { price, date, currency: meta?.currency || null, marketState: state || null, prevClose, asOf };
 }
 
 // 단일 티커 해석 — Yahoo(시간외 포함) 1차, Stooq 폴백. { price, currency, date, symbol, source } | null
@@ -97,7 +110,7 @@ async function resolveOne(rawIn, market) {
     try { q = await fromStooq(stooqSym); if (q) source = "stooq.com"; } catch (e) { /* graceful */ }
   }
   if (!q) return null;
-  return { price: q.price, currency: q.currency || ccy, date: q.date, prevClose: q.prevClose ?? null, symbol: stooqSym, source, ticker: raw.toUpperCase() };
+  return { price: q.price, currency: q.currency || ccy, date: q.date, prevClose: q.prevClose ?? null, asOf: q.asOf ?? null, symbol: stooqSym, source, ticker: raw.toUpperCase() };
 }
 
 export default async function handler(req, res) {
@@ -110,7 +123,7 @@ export default async function handler(req, res) {
     const quotes = {};
     await Promise.all(list.map(async (tk) => {
       const one = await resolveOne(tk, market);
-      if (one) quotes[one.ticker] = { price: one.price, currency: one.currency, date: one.date, prevClose: one.prevClose ?? null, source: one.source };
+      if (one) quotes[one.ticker] = { price: one.price, currency: one.currency, date: one.date, prevClose: one.prevClose ?? null, source: one.source, asOf: one.asOf ?? null };
     }));
     // [S21-7] 부분 실패를 조용히 넘기지 않도록 못 가져온 티커를 missing 으로 알린다.
     //   키 정규화는 resolveOne 과 동일(소문자·영숫자/점만·대문자). 클라는 missing 만 개별 재조회한다.
@@ -131,7 +144,7 @@ export default async function handler(req, res) {
     res.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=900");
     return res.status(200).json({
       ok: true, ticker: one.ticker, symbol: one.symbol,
-      price: one.price, currency: one.currency, date: one.date, prevClose: one.prevClose ?? null, source: one.source,
+      price: one.price, currency: one.currency, date: one.date, prevClose: one.prevClose ?? null, source: one.source, asOf: one.asOf ?? null,
     });
   }
   return res.status(200).json({ ok: false, ticker: raw0.toUpperCase(), error: "시세 소스 연결 실패(Yahoo·Stooq)" });

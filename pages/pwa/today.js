@@ -35,6 +35,7 @@ import { getVerdictScorecard } from "../../lib/verdictStats"; // [S24-8] 성적�
 import { recordDecisionWithPrice } from "../../lib/recordDecision"; // [S23 T-1] 가격 확보→기록(추천 카드와 공유)
 import { logInterest } from "../../lib/interestLog"; // [S48-2] 할 일 실행 act(10)
 import { getAllStockPositions, getAllEtfPositions } from "../../lib/allHoldings"; // [S30-1/4] KIS+직접입력 통합·ETF 판단 대상
+import { quoteSrcLabel } from "../../lib/quoteBasis"; // [A4/12-04] 시세 출처·지연 배지
 import { markFunnel, checkD7Return } from "../../lib/funnel"; // [S30-8] 가입 깔때기 이정표
 import { getLifeStage, getWithdrawInputs, computeWithdrawPlan } from "../../lib/withdrawPlan"; // [S31-4/5] 생애 단계·인출 계획
 import dynamic from "next/dynamic";
@@ -331,6 +332,10 @@ export default function TodayPage({ announcements = [] }) {
   const pendItems = pend?.ok ? (pend.items ?? []) : [];
   // [S30-1] 직접입력·ETF 임을 배지로 — "내가 넣은 게 여기 있구나". KIS 는 배지 없음(기본).
   const srcBadge = (src) => src === "manual" ? <span className="sc-src">직접입력</span> : src === "etf" ? <span className="sc-src etf">ETF</span> : null;
+  // [A4/12-04] 시세 출처 배지(yahoo · 15분 지연 등) — KIS 실시간이 아닌 값 옆에 붙인다. 시세 기준 불일치 = 급변 판정 보류 목록.
+  const quoteBadge = (p) => { const l = p && p.source !== "kis" ? quoteSrcLabel(p.quote_source) : null; return l ? <span className="src-badge">{l}</span> : null; };
+  const basisMismatch = [...positions, ...etfPos].filter((p) => p && p._basisMismatch)
+    .filter((p, i, arr) => arr.findIndex((x) => x.code === p.code) === i);
 
   // ── 결정 대기: 승인 대기 + 손절선 임박(주식 · 나 vs AI 도메인의 액션 항목)
   const nearStop = positions.filter((p) => {
@@ -510,7 +515,7 @@ export default function TodayPage({ announcements = [] }) {
       return {
         kind: "stock", code: p.code, name: p.name, entry: cur > 0 ? cur : null, source: p.source,
         title: `${p.name}${Number.isFinite(day) ? ` ${pctTxt(day)}` : ""}`,
-        sub: `당일 ${day >= 0 ? "급등" : "급락"} ${Math.abs(day || 0).toFixed(1)}% — 점검 필요`,
+        sub: `당일 ${day >= 0 ? "급등" : "급락"} ${Math.abs(day || 0).toFixed(1)}% — 점검 필요${quoteSrcLabel(p.quote_source) && p.source !== "kis" ? ` · ${quoteSrcLabel(p.quote_source)}` : ""}`,
       };
     });
   // [S30-4] ETF 판단 — 손절/목표 대신 '당일 급변'(rank 2)을 주 신호로. 배분 이탈은 오늘 조치의 ETF 리밸런싱 링크로 안내(중복 규칙 안 만듦).
@@ -522,7 +527,7 @@ export default function TodayPage({ announcements = [] }) {
       return {
         kind: "stock", code: p.code, name: p.name, entry: Number(p.current_price) || null, source: "etf",
         title: `${p.name}${Number.isFinite(day) ? ` ${pctTxt(day)}` : ""}`,
-        sub: `당일 ${day >= 0 ? "급등" : "급락"} ${Math.abs(day || 0).toFixed(1)}% — 비중 점검`,
+        sub: `당일 ${day >= 0 ? "급등" : "급락"} ${Math.abs(day || 0).toFixed(1)}% — 비중 점검${quoteSrcLabel(p.quote_source) && p.source !== "kis" ? ` · ${quoteSrcLabel(p.quote_source)}` : ""}`,
       };
     });
   const stockActionable = [
@@ -767,7 +772,7 @@ export default function TodayPage({ announcements = [] }) {
                       <span className="tds-badge" style={{ color: u.color, borderColor: u.color }}>{u.badge}</span>
                       <span className="tds-nm">{srcBadge(p.source)}{p.name}</span>
                       <span className="tds-stance" style={{ color: st.color }}>{st.label}</span>
-                      <span className="tds-reason">{actionReason(p)}</span>
+                      <span className="tds-reason">{actionReason(p)}{quoteBadge(p)}</span>
                     </button>
                   );
                 })
@@ -777,6 +782,12 @@ export default function TodayPage({ announcements = [] }) {
                     ? `${positions.length}종목 모두 유지 구간${nearestToStop != null ? ` · 손절선 최근접 ${nearestToStop.toFixed(1)}%` : ""}`
                     : /* [S30-7] 직접 입력 사용자에게 '증권사 연동' 은 틀린 말 — 빠른 입력으로 안내 */
                       (<button type="button" className="tds-emptylink" onClick={() => router.push("/pwa/input")}>보유 종목을 넣으면 매일 조치할 것을 알려드립니다 → 빠른 입력</button>)}
+                </div>
+              )}
+              {/* [A4/12-04] 저장 전일 종가와 시세 소스 전일가가 3% 넘게 어긋난 종목 — '급변' 판정 대신 경고만 */}
+              {basisMismatch.length > 0 && (
+                <div className="tds-basiswarn" role="status">
+                  ⚠ 시세 기준 불일치 · {basisMismatch.map((p) => `${p.name}${p._changeSaved != null ? ` ${p._changeSaved >= 0 ? "+" : "−"}${Math.abs(p._changeSaved).toFixed(1)}%(저장 전일가 기준)` : ""}`).join(", ")} — 시세 소스 전일가와 3% 넘게 달라 급변 판정을 보류했습니다
                 </div>
               )}
               {/* 자산군 확장 — ETF 리밸런싱 · 부동산 대장 대비(주식만이 아닌 3축 통합) */}
@@ -1525,6 +1536,8 @@ export default function TodayPage({ announcements = [] }) {
         .sc-body { flex: 1; min-width: 0; text-align: left; background: none; border: none; padding: 0; display: flex; flex-direction: column; gap: 2px; cursor: pointer; font-family: var(--font-sans); }
         .sc-t { font-size: var(--fs-3); font-weight: 800; color: var(--color-ink); }
         .sc-src { display: inline-block; font-size: var(--fs-1); font-weight: 700; color: var(--color-primary); background: var(--color-primary-soft); border-radius: var(--radius-sm); padding: 1px 6px; margin-right: 6px; vertical-align: middle; }
+        .src-badge { display: inline-block; margin-left: 6px; font-size: 10px; font-weight: 600; color: var(--color-ink-3); background: var(--color-card-soft); border-radius: var(--radius-sm); padding: 0 5px; vertical-align: middle; } /* [A4] 시세 출처·지연 */
+        .tds-basiswarn { margin-top: 6px; font-size: var(--fs-1); color: var(--color-warning-ink, var(--color-warning)); background: var(--color-warning-soft); border-radius: var(--radius-sm); padding: 6px 8px; line-height: 1.5; word-break: keep-all; } /* [A4] 시세 기준 불일치 */
         .sc-src.etf { color: var(--color-warning-ink, var(--color-warning)); background: var(--color-warning-soft, var(--color-card-soft)); }
         .tds-nm .sc-src { font-size: 10px; padding: 0 5px; margin-right: 4px; }
         .sc-s { font-size: var(--fs-2); color: var(--color-ink-2); word-break: keep-all; line-height: 1.4; }
