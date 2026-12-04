@@ -15,8 +15,8 @@ import BottomNav from "../../components/BottomNav";
 import TutorBunny from "../../components/TutorBunny";
 import { getTrader } from "../../lib/trader";
 import { ukWords } from "../../lib/briefingScript";
-import { getConsent, setConsent, revokeConsent, todayKst, getDay, addNote, removeNote } from "../../lib/buddyStore";
-import { useBuddyRun, errKo } from "../../lib/buddyRun"; // [B5/버니] 생성 로직(사실표·daily·job 폴링·이어받기·에러 문구)을 공용 모듈로 — 동작 동일
+import { getConsent, setConsent, revokeConsent, todayKst, getDay, addNote, removeNote, CHAT_JOB_KEEP_MS, KEEP_DAYS } from "../../lib/buddyStore"; // [B3/버니] 보관 기간 상수(표기용)
+import { useBuddyRun, errKo, JOB_RESUME_MS } from "../../lib/buddyRun"; // [B5/버니] 생성 로직(사실표·daily·job 폴링·이어받기·에러 문구)을 공용 모듈로 — 동작 동일
 
 const TEACHER_KEY = "onehub_tutor_teacher"; // S49 선생님 선택을 그대로 따른다
 const AUDIO_START_GUARD_MS = 15000; // [B5/버니] POLL_MS·POLL_MAX_MS·JOB_RESUME_MS 는 lib/buddyRun.js 로(값 그대로)
@@ -54,6 +54,8 @@ function topicOfSentence(sentence, topics) {
   return best;
 }
 
+// [B3/버니] 보관 기간 표기 — ms → "1시간"·"50분"(상수에서 계산, 문구에 숫자를 따로 적지 않는다).
+const fmtDur = (ms) => { const m = Math.round(ms / 60000); return m >= 60 && m % 60 === 0 ? `${m / 60}시간` : `${m}분`; };
 const signUk = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + ukWords(Math.abs(v));
 function deltaWord(delta) {
   if (!delta) return "";
@@ -206,7 +208,13 @@ export default function BuddyPage() {
           <section className="bd-card">
             <p className="bd-kicker">버니 AI 비서 · 처음 한 번</p>
             <h1 className="bd-title">버니에게 무엇을 보내나요?</h1>
-            <p className="bd-lead">버니가 오늘의 흐름을 내 자산과 연결해 설명하려면, 아래 정보를 AI(Anthropic Claude)로 보내야 합니다. 서버는 받은 내용을 저장하지 않고, 결과는 이 기기에만 남습니다.</p>
+            <p className="bd-lead">버니가 오늘의 흐름을 내 자산과 연결해 설명하려면, 아래 정보를 AI(Anthropic Claude)로 보내야 합니다.</p>
+            {/* [B3/버니] 3줄 요약 — 나가는 것 / 나가지 않는 것 / 보관 기간. 항목은 lib/buddyFacts.js buildFacts 가 실제로 조립하는 것과 같다. */}
+            <ol className="bd-sum">
+              <li><b>나가는 것</b> 머리 금액(억 단위) · 자산군 증감·비중(%) · 보유 종목 이름·등락률·수익률·비중 · 손절선 이탈 · 확인 못 한 항목(코드만) · 사는 구 이름 · 내가 쓴 질문과 자료</li>
+              <li><b>나가지 않는 것</b> 계좌번호 · 보유 수량 · 원 단위 금액 · 단지 이름·동호수 · 카카오 계정 · 카톡방 발신자 정보</li>
+              <li><b>보관 기간</b> 버니 엔진은 결과를 메모리에만 최대 {fmtDur(CHAT_JOB_KEEP_MS)} 두고 지웁니다(파일·DB 저장 없음). 이 기기는 진행 중인 작업을 {fmtDur(JOB_RESUME_MS)}까지 이어받고, 정리 결과는 이 기기에만 {KEEP_DAYS}일 보관합니다(기기 간 동기화 없음). AI 회사(Anthropic) 쪽 처리는 그 회사의 API 데이터 정책을 따릅니다.</li>
+            </ol>
             <div className="bd-two">
               <div className="bd-box ok">
                 <b>보내는 것</b>
@@ -333,6 +341,9 @@ export default function BuddyPage() {
         .bd-kicker { margin: 0 0 6px; font-size: var(--fs-2); font-weight: 800; color: var(--color-primary); }
         .bd-title { margin: 0 0 8px; font-size: var(--fs-6); font-weight: 800; color: var(--color-ink); word-break: keep-all; }
         .bd-lead { margin: 0 0 12px; font-size: var(--fs-3); line-height: 1.6; color: var(--color-ink-2); word-break: keep-all; }
+        .bd-sum { margin: 0 0 12px; padding: 10px 12px 10px 28px; border-radius: var(--radius-sm); border: 1px solid var(--color-line); background: var(--color-card-soft); font-size: var(--fs-3); line-height: 1.6; color: var(--color-ink-2); word-break: keep-all; }
+        .bd-sum li + li { margin-top: 4px; }
+        .bd-sum b { color: var(--color-ink); font-weight: 800; margin-right: 4px; }
         .bd-two { display: grid; grid-template-columns: 1fr; gap: 8px; margin-bottom: 14px; }
         .bd-box { border-radius: var(--radius-sm); padding: 10px 12px; border: 1px solid var(--color-line); background: var(--color-card-soft); }
         .bd-box b { font-size: var(--fs-3); font-weight: 800; color: var(--color-ink); }

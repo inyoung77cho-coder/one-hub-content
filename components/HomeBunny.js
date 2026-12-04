@@ -29,7 +29,7 @@ import {
 import { BUNNY_TEXT, quietLine, seenToday, markSeen, movementText, buildChatFacts, suggestChips,
   readTodayFlow, flowKey, flowVote, toggleFlowVote, addFlowNote, flowTopicPayload, flowTopicText,
   FLOW_QUIET_TEXT, FLOW_CHIPS } from "../lib/bunnyHome"; // [B3/버니] 흐름 helpers
-import { useBuddyRun, errKo, waitJob, JOB_RESUME_MS } from "../lib/buddyRun"; // [B5/버니] 생성 공용 훅(/pwa/buddy 와 같은 것) · [N1] 대화 조사 작업 기다리기
+import { useBuddyRun, errKo, waitJob, jobInFlight, JOB_RESUME_MS } from "../lib/buddyRun"; // [B5/버니] 생성 공용 훅(/pwa/buddy 와 같은 것) · [N1] 대화 조사 작업 기다리기
 import { RUN_TEXT } from "../lib/bunnyVoice"; // [B5/버니] 한 인격 — 정리 문구는 /pwa/buddy 와 같은 말
 import { getSyncState, SYNC_EVENT } from "../lib/syncManager"; // [B2/버니] 동기화 전에는 묻지 않는다(읽기만)
 import { parseAmountKo, fmtAmountKo } from "../lib/parseAmountKo"; // [B2/버니] 금액은 코드로만 읽는다
@@ -95,7 +95,15 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
   // [B5/버니] 첫 화면에서도 정리(생성) — /pwa/buddy 와 같은 공용 훅. 누를 때만 시작·동의 전 호출 없음·진행 중이던 작업은 이어받기.
   //   끝나면 buddyStore 에 저장되고 B3 가 그 결과를 읽어 그린다. 하루 1회: 그날 결과가 있으면 버튼을 그리지 않는다.
   const [runDay] = useState(() => todayKst());
-  const run = useBuddyRun({ trader, today: runDay, allowed: isOp === true, consent: !!consent, onDone: () => reloadFlow() });
+  // [B3/버니] 재진입 완료 배지 — 화면을 열 때 기기(buddyStore)에 '이미 시작된' 작업이 남아 있었고, 그 작업이 이번 진입에서 끝나면
+  //   '검토가 끝났어요' 한 번. 푸시 권한과 무관(권한 거부 사용자도 다시 열면 안다). 이번 화면에서 새로 시작한 작업은 배지 없음(보고 있었다).
+  const [reviewDone, setReviewDone] = useState(false);
+  useEffect(() => { if (open) setReviewDone(false); }, [open]); // 펼쳐 봤으면 배지는 끝
+  const dailyResumedRef = useRef(undefined);
+  if (dailyResumedRef.current === undefined && typeof window !== "undefined") {
+    try { dailyResumedRef.current = !!jobInFlight(trader, runDay); } catch { dailyResumedRef.current = false; }
+  }
+  const run = useBuddyRun({ trader, today: runDay, allowed: isOp === true, consent: !!consent, onDone: () => { reloadFlow(); if (dailyResumedRef.current) { dailyResumedRef.current = false; if (!openRef.current) setReviewDone(true); } } });
   const audioRef = useRef(null);
   const guardRef = useRef(null);
 
@@ -237,7 +245,7 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
         for (const rec of pend) {
           if (!aliveRef.current) return;
           setMsgs((cur) => [...cur, { who: "me", text: rec.q }, { who: "bunny", text: BUNNY_TEXT.chatResumed, fixed: true }]);
-          await followJob(rec, Date.parse(rec.at));
+          await followJob(rec, Date.parse(rec.at), true);
         }
       } finally { if (aliveRef.current) { setBusy(false); setStage(""); } }
     })();
@@ -254,7 +262,7 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
   };
 
   // [B8/버니] 작업 하나 기다리기 — 끝나면 레코드를 '먼저' 지우고(작업당 1회) 후검증을 거친 답만 넣는다.
-  async function followJob(rec, startedAt) {
+  async function followJob(rec, startedAt, resumed = false) { // [B3/버니] resumed = 재진입 때 기기에 남아 있던 작업
     const w = await waitJob(rec.id, { onStage: (s) => setStage(s), alive: () => aliveRef.current, startedAt });
     if (!aliveRef.current) return; // 화면을 떠남 — 레코드는 남겨 다음 진입 때 이어받는다
     if (!w.ok) {
@@ -272,6 +280,7 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
     removePendingChat(rec.id);
     const chatFacts = { text: rec.facts.text, names: rec.facts.names, allowedNumbers: allowedNumbersOf(rec.facts.text) };
     deliver(rec, w.result, chatFacts);
+    if (resumed && !openRef.current) setReviewDone(true); // [B3/버니] 재진입 완료 배지(작업당 1회 — 레코드는 위에서 지웠다)
   }
 
   // [N1/버니] 답 넣기 — ★후검증(validateChat)을 통과한 답만. 걸리면 정해진 문장 + 거절 사유 집계(본문 없음).
@@ -345,7 +354,9 @@ export default function HomeBunny({ trader, slot, operatingUk, ledger, status })
               : shown || (line.kind === "wait" ? "" : line.kind === "hidden" ? BUNNY_TEXT.hidden : BUNNY_TEXT.failed)}
           </p>
           <span className="hb-btns">
-            {arrived && <button type="button" className="hb-b pri" onClick={() => { setArrived(false); setOpen(true); }}>{BUNNY_TEXT.chatArrived} ›</button>}
+            {reviewDone
+              ? <button type="button" className="hb-b pri" onClick={() => { setReviewDone(false); setArrived(false); reloadFlow(); setOpen(true); }}>{BUNNY_TEXT.reviewDone} ›</button>
+              : arrived && <button type="button" className="hb-b pri" onClick={() => { setArrived(false); setOpen(true); }}>{BUNNY_TEXT.chatArrived} ›</button>}
             <button type="button" className="hb-b pri" onClick={() => { setArrived(false); setOpen(true); }}>말 걸기</button>
             {!quietDay && shown && <button type="button" className="hb-b" onClick={() => readAloud(shown)} aria-label="한마디 읽어 주기">🔊 읽기</button>}
             {!quietDay && (line.kind === "failed" || line.kind === "hidden") && <button type="button" className="hb-b" onClick={again}>다시</button>}
