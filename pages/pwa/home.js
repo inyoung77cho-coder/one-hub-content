@@ -139,7 +139,7 @@ export default function HomeSimplePage() {
     { key: "realestate", icon: "🏠", label: "부동산", val: bd.realestate_uk != null ? (bd.inv_realestate_uk != null ? Number(bd.inv_realestate_uk) : invRealtyUk) : null, href: "/pwa/realestate" }, // [S57-3] 원장 값 우선
   ];
   const subRows = [
-    { key: "pension", icon: "🏦", label: "연금", val: num(bd.pension_uk), href: "/pwa/pension" },
+    { key: "pension", icon: "🏦", label: "연금", val: num(bd.pension_uk), href: "/pwa/pension", note: "별도" }, // [A2/자산 12-04] 총자산(연금 제외)에 넣지 않는 별도 항목
     { key: "cash", icon: "💵", label: "현금", val: num(bd.cash_uk), href: null },
     ...(hasResidence ? [{ key: "residence", icon: "🔑", label: "실거주", val: residenceUk, href: null, note: "배분 계산 제외" }] : []),
   ];
