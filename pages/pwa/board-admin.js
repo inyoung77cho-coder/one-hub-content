@@ -2,8 +2,14 @@
 //   미들웨어가 이 경로를 admin 전용으로 강제(ADMIN_ONLY_PAGES). 부동산은 /api/ops/board, 뉴스는 /api/ops/news.
 //   [ⓐ] 4개 텔레그램 봇 중 콘텐츠를 발행하는 봇(ca-bot=부동산, 뉴스봇)을 이 한 화면에서 통합 관리.
 //   삭제는 소프트 삭제(보드에서 내림/hidden 처리, 되돌릴 수 있음). 변경 시 공개 보드 즉시 재검증.
-import { useCallback, useEffect, useState } from "react";
+//   [C8/목록화 12-04] 목록은 요약 카드만 그리고, 편집 폼은 펼친 1건만 마운트한다(뉴스 150건 전부 폼 → DOM 과다).
+//   뉴스: 보기(전체/초안만/게시됨/내림)·날짜 범위·25건 페이지·체크박스 일괄 게시/내리기(개별 API 순차 호출).
+//   일괄 삭제는 기본 비활성(지침 §G-③ — 정리는 hidden 으로). 순수 로직은 lib/boardAdminList.js.
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import {
+  NEWS_VIEWS, kstShort, filterNews, paginate, bulkTargets, runSequential, BULK_DELETE_ENABLED,
+} from "../../lib/boardAdminList";
 
 const INFO_TYPES = ["매물", "시세소식", "개발호재", "기타"];
 const NEWS_CATEGORIES = [
@@ -157,6 +163,36 @@ export default function BoardAdmin() {
     await saveNews(id, { status: "hidden" });
   }
 
+  // [C8] 상태만 바꾸는 1건 호출 — 일괄 처리용. 엔진에 일괄 API 가 없어 기존 수정 경로(POST /admin/news/{id})를 쓴다.
+  async function postNewsStatus(id, status) {
+    try {
+      const r = await fetch("/api/ops/news", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status }),
+      });
+      const d = await r.json().catch(() => null);
+      return d && d.ok ? { ok: true } : { ok: false, error: (d && d.error) || `HTTP ${r.status}` };
+    } catch (e) {
+      return { ok: false, error: "네트워크 오류" };
+    }
+  }
+
+  // [C8] 일괄 게시/내리기 — 확인 후 하나씩 순차 호출, 끝나면 성공/실패 건수를 보여 주고 목록을 다시 읽는다.
+  //   둘 다 되돌릴 수 있다(게시 ↔ 내리기). 삭제는 여기에 없다.
+  const [bulkProg, setBulkProg] = useState(null); // null | { done, total, label }
+  async function bulkNewsStatus(ids, status) {
+    if (!ids.length) return null;
+    const label = status === "published" ? "'오늘' 화면에 게시" : "'오늘' 화면에서 내리기(hidden · 되돌릴 수 있음)";
+    if (!window.confirm(`선택한 ${ids.length}건을 ${label}할까요?`)) return null;
+    setBulkProg({ done: 0, total: ids.length, label });
+    const res = await runSequential(ids, (id) => postNewsStatus(id, status),
+      (done, total) => setBulkProg({ done, total, label }));
+    setBulkProg(null);
+    flash(res.failed.length ? `${res.ok.length}건 완료 · ${res.failed.length}건 실패` : `${res.ok.length}건 완료`);
+    loadNews();
+    return res;
+  }
+
   // [보안 강화] 서버(/api/auth/me) 확인이 끝나기 전엔 아무 것도 그리지 않는다 — 탭 구조·라벨조차
   //   비운영자에게 노출하지 않는다. 확인 결과 운영자가 아니면 탭/버튼 없이 안내만 표시.
   if (!authChecked) return null;
@@ -205,11 +241,18 @@ export default function BoardAdmin() {
         <div className="ba-list">
           {gathered === null ? <div className="ba-empty">불러오는 중…</div>
             : gathered.length === 0 ? <div className="ba-empty">게시된 수집 정보가 없습니다.</div>
-            : gathered.map((it) => (
-              <GatheredCard key={it.id} item={it}
-                onSave={(p) => saveItem("gathered", { id: it.id, ...p })}
-                onDelete={() => deleteItem("gathered", it.id, `${it.danji || "정보"} ${it.pyeong || ""}`.trim())} />
-            ))}
+            : (
+              <SummaryList items={gathered}
+                summary={(it) => ({
+                  title: `${it.danji || "정보"} ${it.pyeong || ""} ${it.price || ""}`.trim(),
+                  sub: `${it.info_type || "기타"} · ${kstShort(it.posted_at || it.gathered_at) || "날짜 없음"} · id ${it.id}`,
+                })}
+                editor={(it) => (
+                  <GatheredCard item={it}
+                    onSave={(p) => saveItem("gathered", { id: it.id, ...p })}
+                    onDelete={() => deleteItem("gathered", it.id, `${it.danji || "정보"} ${it.pyeong || ""}`.trim())} />
+                )} />
+            )}
         </div>
       )}
 
@@ -217,11 +260,19 @@ export default function BoardAdmin() {
         <div className="ba-list">
           {reports === null ? <div className="ba-empty">불러오는 중…</div>
             : reports.length === 0 ? <div className="ba-empty">게시된 리포트가 없습니다.</div>
-            : reports.map((it) => (
-              <ReportCard key={it.id} item={it}
-                onSave={(p) => saveItem("reports", { id: it.id, ...p })}
-                onDelete={() => deleteItem("reports", it.id, it.title || "리포트")} />
-            ))}
+            : (
+              <SummaryList items={reports}
+                summary={(it) => ({
+                  title: it.title || "리포트",
+                  sub: `${it.period_label || ""}${it.period_label ? " · " : ""}${kstShort(it.published_at || it.created_at) || "날짜 없음"} · id ${it.id}`,
+                  status: it.status || "published",
+                })}
+                editor={(it) => (
+                  <ReportCard item={it}
+                    onSave={(p) => saveItem("reports", { id: it.id, ...p })}
+                    onDelete={() => deleteItem("reports", it.id, it.title || "리포트")} />
+                )} />
+            )}
         </div>
       )}
 
@@ -234,29 +285,10 @@ export default function BoardAdmin() {
             </button>
             {showNew && <NewNewsForm onCreate={createNews} />}
           </div>
-          {/* [P1/운영] [전체]/[초안만] 토글 — 초안 건수는 엔진 ?status=draft 결과 그대로(실패면 '?') */}
-          <div className="nv-toggle" role="group" aria-label="뉴스 보기">
-            <button className={newsView === "all" ? "on" : ""} onClick={() => setNewsView("all")}>전체</button>
-            <button className={newsView === "draft" ? "on" : ""} onClick={() => setNewsView("draft")}>
-              초안만 {Array.isArray(newsDrafts) ? `(${newsDrafts.length})` : newsDrafts === null ? "(…)" : "(?)"}
-            </button>
-          </div>
-          {newsView === "draft" ? (
-            newsDrafts === null ? <div className="ba-empty">불러오는 중…</div>
-              : !Array.isArray(newsDrafts) ? <div className="ba-empty">⚠️ {newsDrafts.error} — 새로고침해 다시 시도해 주세요.</div>
-              : newsDrafts.length === 0 ? <div className="ba-empty">게시를 기다리는 초안이 없습니다.</div>
-              : newsDrafts.map((it) => (
-                <NewsCard key={it.id} item={it}
-                  onSave={(p) => saveNews(it.id, p)}
-                  onHide={() => hideNews(it.id, it.headline || "뉴스")} />
-              ))
-          ) : news === null ? <div className="ba-empty">불러오는 중…</div>
-            : news.length === 0 ? <div className="ba-empty">게시된 뉴스가 없습니다.</div>
-            : news.map((it) => (
-              <NewsCard key={it.id} item={it}
-                onSave={(p) => saveNews(it.id, p)}
-                onHide={() => hideNews(it.id, it.headline || "뉴스")} />
-            ))}
+          {/* [P1/운영] [전체]/[초안만] 토글(재사용) + [C8] 게시됨/내림·날짜 범위·페이지·일괄 */}
+          <NewsAdminList news={news} newsDrafts={newsDrafts} newsView={newsView} setNewsView={setNewsView}
+            bulkProg={bulkProg} onBulk={bulkNewsStatus}
+            onSave={saveNews} onHide={hideNews} />
         </div>
       )}
 
@@ -299,6 +331,251 @@ export default function BoardAdmin() {
     </div>
   );
 }
+
+const NEWS_CAT_KO = Object.fromEntries(NEWS_CATEGORIES);
+const STATUS_BADGE = { draft: "🕓 초안", published: "✅ 게시됨", hidden: "🚫 내림" };
+
+// [C8] 요약 카드 줄 — 제목·날짜·상태·카테고리만. 편집 폼은 펼친 1건(openId)만 마운트한다.
+//   selected/onToggleSel 을 주면 체크박스가 붙는다(뉴스 일괄용).
+function SummaryRows({ items, summary, editor, openId, setOpenId, selected, onToggleSel }) {
+  const sel = selected ? new Set(selected) : null;
+  return (
+    <div className="srows">
+      {items.map((it) => {
+        const s = summary(it);
+        const open = openId === it.id;
+        return (
+          <div key={it.id} className={`srow${open ? " open" : ""}`}>
+            <div className="shead">
+              {sel && (
+                <input type="checkbox" className="schk" checked={sel.has(it.id)}
+                  onChange={() => onToggleSel(it.id)} aria-label={`선택: ${s.title}`} />
+              )}
+              <button className="sbody" onClick={() => setOpenId(open ? null : it.id)} aria-expanded={open}>
+                <span className="stitle">{s.title}</span>
+                <span className="ssub">
+                  {s.status && <span className={`sbadge st-${s.status}`}>{STATUS_BADGE[s.status] || s.status}</span>}
+                  {s.cat && <span className="scat">{s.cat}</span>}
+                  <span>{s.sub}</span>
+                </span>
+              </button>
+              <span className="scaret" aria-hidden="true">{open ? "▴" : "▾"}</span>
+            </div>
+            {open && <div className="sedit">{editor(it)}</div>}
+          </div>
+        );
+      })}
+      <style jsx>{listCss}</style>
+    </div>
+  );
+}
+
+function Pager({ pg, setPage }) {
+  if (pg.pages <= 1) return null;
+  return (
+    <div className="pager">
+      <button disabled={pg.page <= 1} onClick={() => setPage(pg.page - 1)}>‹ 이전</button>
+      <span>{pg.page} / {pg.pages} 페이지 · {pg.total}건</span>
+      <button disabled={pg.page >= pg.pages} onClick={() => setPage(pg.page + 1)}>다음 ›</button>
+      <style jsx>{listCss}</style>
+    </div>
+  );
+}
+
+// 부동산 신규 정보·리포트용 — 요약 줄 + 펼침 1건 + 25건 페이지(일괄 없음).
+function SummaryList({ items, summary, editor }) {
+  const [page, setPage] = useState(1);
+  const [openId, setOpenId] = useState(null);
+  const pg = paginate(items, page);
+  return (
+    <>
+      <SummaryRows items={pg.items} summary={summary} editor={editor} openId={openId} setOpenId={setOpenId} />
+      <Pager pg={pg} setPage={(p) => { setPage(p); setOpenId(null); }} />
+    </>
+  );
+}
+
+// [C8] 뉴스 관리 목록 — 보기·날짜 범위·페이지·체크박스 일괄 게시/내리기.
+//   일괄은 부모의 onBulk(ids, status) → 개별 POST 순차 호출(엔진에 일괄 API 없음).
+function NewsAdminList({ news, newsDrafts, newsView, setNewsView, bulkProg, onBulk, onSave, onHide }) {
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState([]);
+  const [openId, setOpenId] = useState(null);
+
+  const filtered = useMemo(
+    () => filterNews({ news, drafts: newsDrafts, view: newsView, from, to }),
+    [news, newsDrafts, newsView, from, to],
+  );
+  // 보기·날짜가 바뀌면 1페이지로, 선택·펼침은 비운다(보이지 않는 항목이 일괄 대상에 남지 않게).
+  useEffect(() => { setPage(1); setSelected([]); setOpenId(null); }, [newsView, from, to]);
+
+  const pg = paginate(filtered || [], page);
+  const busy = !!bulkProg;
+  const selSet = new Set(selected);
+  const selInList = filtered ? filtered.filter((it) => selSet.has(it.id)).length : 0;
+  const toPublish = filtered ? bulkTargets(filtered, selected, "published") : [];
+  const toHide = filtered ? bulkTargets(filtered, selected, "hidden") : [];
+  const pageIds = pg.items.map((it) => it.id);
+  const pageAllOn = pageIds.length > 0 && pageIds.every((id) => selSet.has(id));
+
+  const toggleSel = (id) => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  const togglePage = () => setSelected((s) => (pageAllOn
+    ? s.filter((id) => !pageIds.includes(id))
+    : [...new Set([...s, ...pageIds])]));
+  // 마지막 일괄 결과 — 실패 건은 토스트로 흘리지 않고 사유와 함께 남긴다(다시 선택해 재시도 가능).
+  const [lastRes, setLastRes] = useState(null);
+  async function runBulk(ids, status) {
+    const res = await onBulk(ids, status);
+    if (res) { setSelected(res.failed.map((f) => f.id)); setLastRes(res); }
+  }
+
+  // 건수 — 초안은 엔진 ?status=draft 결과(실패면 '?'), 게시됨/내림은 최근 목록에서 센다.
+  const cnt = (v) => {
+    if (v === "draft") return Array.isArray(newsDrafts) ? `(${newsDrafts.length})` : newsDrafts === null ? "(…)" : "(?)";
+    if (!Array.isArray(news)) return "";
+    if (v === "all") return `(${news.length})`;
+    return `(${news.filter((it) => (it.status || "published") === v).length})`;
+  };
+
+  let body;
+  if (filtered === null) {
+    body = newsView === "draft" && newsDrafts && !Array.isArray(newsDrafts)
+      ? <div className="ba-empty">⚠️ {newsDrafts.error} — 새로고침해 다시 시도해 주세요.</div>
+      : <div className="ba-empty">불러오는 중…</div>;
+  } else if (filtered.length === 0) {
+    body = <div className="ba-empty">{from || to ? "이 날짜 범위에 해당하는 뉴스가 없습니다."
+      : newsView === "draft" ? "게시를 기다리는 초안이 없습니다." : "해당하는 뉴스가 없습니다."}</div>;
+  } else {
+    body = (
+      <>
+        <SummaryRows items={pg.items} openId={openId} setOpenId={setOpenId}
+          selected={selected} onToggleSel={toggleSel}
+          summary={(it) => ({
+            title: it.headline || "(제목 없음)",
+            status: it.status || "published",
+            cat: NEWS_CAT_KO[it.category] || it.category || "",
+            sub: `${kstShort(it.created_at) || "날짜 없음"} · ${it.daily_no || `id ${it.id}`}`,
+          })}
+          editor={(it) => (
+            <NewsCard key={it.id} item={it}
+              onSave={(p) => onSave(it.id, p)}
+              onHide={() => onHide(it.id, it.headline || "뉴스")} />
+          )} />
+        <Pager pg={pg} setPage={(p) => { setPage(p); setOpenId(null); }} />
+      </>
+    );
+  }
+
+  return (
+    <div className="nal">
+      <div className="nv-toggle" role="group" aria-label="뉴스 보기">
+        {NEWS_VIEWS.map(([v, l]) => (
+          <button key={v} className={newsView === v ? "on" : ""} onClick={() => setNewsView(v)} disabled={busy}>
+            {l} {cnt(v)}
+          </button>
+        ))}
+      </div>
+      <div className="nv-dates">
+        <label>시작 <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} disabled={busy} /></label>
+        <label>끝 <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} disabled={busy} /></label>
+        {(from || to) && <button className="nv-clear" onClick={() => { setFrom(""); setTo(""); }} disabled={busy}>날짜 해제</button>}
+        <span className="nv-note">날짜는 한국시간 등록일 기준</span>
+      </div>
+      {newsView !== "draft" && (
+        <div className="nv-note">게시됨·내림·전체는 최근 150건 안에서 거릅니다. 초안은 엔진 초안 목록 전체입니다.</div>
+      )}
+
+      {filtered && filtered.length > 0 && (
+        <div className="bulk">
+          <label className="bulk-all">
+            <input type="checkbox" checked={pageAllOn} onChange={togglePage} disabled={busy} /> 이 페이지 전체 선택
+          </label>
+          <button className="bulk-link" onClick={() => setSelected(filtered.map((it) => it.id))} disabled={busy}>
+            필터 결과 {filtered.length}건 모두 선택
+          </button>
+          {selInList > 0 && <button className="bulk-link" onClick={() => setSelected([])} disabled={busy}>선택 해제</button>}
+          <span className="bulk-cnt">선택 {selInList}건</span>
+          <div className="bulk-acts">
+            <button className="b-pub" disabled={busy || !toPublish.length} onClick={() => runBulk(toPublish, "published")}>
+              ✅ 게시 {toPublish.length ? `(${toPublish.length})` : ""}
+            </button>
+            <button className="b-hide" disabled={busy || !toHide.length} onClick={() => runBulk(toHide, "hidden")}>
+              🚫 내리기 {toHide.length ? `(${toHide.length})` : ""}
+            </button>
+            {/* 일괄 삭제 — 기본 비활성(BULK_DELETE_ENABLED=false). 클릭 핸들러를 두지 않는다:
+                엔진에 삭제 API 가 없고, 무엇을 지울지는 대표님 결정(12-04 지침 §G-③). 정리는 '내리기'(hidden). */}
+            <button className="b-del" disabled={!BULK_DELETE_ENABLED}
+              title="일괄 삭제는 꺼져 있습니다 — 정리는 '내리기'(되돌릴 수 있음)로 합니다.">
+              🗑 선택 삭제
+            </button>
+          </div>
+          <div className="bulk-note">
+            🗑 선택 삭제는 꺼져 있습니다. 삭제는 되돌릴 수 없어 대상이 정해질 때까지 쓰지 않습니다 — 정리는 <b>내리기</b>(내림 보기에서 다시 게시 가능)로 해 주세요.
+          </div>
+          {bulkProg && <div className="bulk-prog">{bulkProg.label} 진행 중… {bulkProg.done}/{bulkProg.total}</div>}
+          {!bulkProg && lastRes && lastRes.failed.length > 0 && (
+            <div className="bulk-fail">
+              ⚠️ 직전 일괄 처리: {lastRes.ok.length}건 완료 · {lastRes.failed.length}건 실패(실패 건은 선택된 채로 남겨 둠 — 다시 눌러 재시도)
+              <ul>{lastRes.failed.slice(0, 5).map((f) => <li key={f.id}>id {f.id}: {f.error}</li>)}</ul>
+              {lastRes.failed.length > 5 && <span>외 {lastRes.failed.length - 5}건</span>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {body}
+
+      <style jsx>{`
+        .nal { display: grid; gap: 12px; }
+        .nv-toggle { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
+        .nv-toggle button { padding: 7px 14px; border: 1px solid #E1E9F5; background: var(--color-card); border-radius: 999px; font-family: inherit; font-size: var(--fs-2); font-weight: 700; color: #475569; cursor: pointer; }
+        .nv-toggle button.on { background: #12213B; border-color: #12213B; color: #fff; }
+        .nv-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: var(--fs-2); font-weight: 700; color: #475569; }
+        .nv-dates label { display: flex; align-items: center; gap: 6px; }
+        .nv-dates input { border: 1px solid #DDE6F3; border-radius: var(--radius-sm); padding: 6px 8px; font-family: inherit; font-size: var(--fs-2); color: #12213B; background: var(--color-card); }
+        .nv-clear, .bulk-link { background: none; border: none; color: #2F6BFF; font-family: inherit; font-size: var(--fs-2); font-weight: 700; cursor: pointer; padding: 4px 2px; }
+        .nv-note { font-size: var(--fs-1); color: #94A3B8; font-weight: 600; }
+        .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; background: #F6F9FE; border: 1px solid #E1E9F5; border-radius: var(--radius-md); padding: 10px 12px; }
+        .bulk-all { display: flex; align-items: center; gap: 6px; font-size: var(--fs-2); font-weight: 700; color: #475569; }
+        .bulk-cnt { font-size: var(--fs-2); font-weight: 800; color: #12213B; }
+        .bulk-acts { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+        .bulk-acts button { padding: 8px 14px; border-radius: var(--radius-sm); font-family: inherit; font-size: var(--fs-3); font-weight: 800; cursor: pointer; }
+        .b-pub { background: #2F6BFF; border: none; color: var(--color-on-primary); }
+        .b-hide { background: var(--color-card); border: 1px solid #FBC9C9; color: #DC2626; }
+        .b-del { background: var(--color-card); border: 1px dashed #CBD5E1; color: #94A3B8; margin-left: auto; }
+        .bulk-acts button:disabled { opacity: .5; cursor: default; }
+        .bulk-note { width: 100%; font-size: var(--fs-1); color: #64748B; line-height: 1.5; }
+        .bulk-fail { width: 100%; background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; padding: 8px 10px; border-radius: var(--radius-sm); font-size: var(--fs-2); line-height: 1.5; }
+        .bulk-fail ul { margin: 4px 0 0; padding-left: 18px; }
+        .bulk-prog { width: 100%; font-size: var(--fs-2); font-weight: 800; color: #2F6BFF; }
+        .ba-empty { text-align: center; color: #94A3B8; padding: 40px 0; font-size: var(--fs-4); }
+      `}</style>
+    </div>
+  );
+}
+
+const listCss = `
+  .srows { display: grid; gap: 8px; }
+  .srow { background: var(--color-card); border: 1px solid #E1E9F5; border-radius: var(--radius-md); box-shadow: 0 3px 12px rgba(31,63,120,.05); }
+  .srow.open { border-color: #2F6BFF; }
+  .shead { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+  .schk { width: 18px; height: 18px; flex-shrink: 0; }
+  .sbody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; text-align: left; background: none; border: none; padding: 0; font-family: inherit; cursor: pointer; color: #12213B; }
+  .stitle { font-size: var(--fs-4); font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ssub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-2); color: #64748B; font-variant-numeric: tabular-nums; }
+  .sbadge { font-weight: 800; padding: 1px 8px; border-radius: 999px; background: #F1F5FB; }
+  .sbadge.st-draft { background: #FEF3C7; color: #B45309; }
+  .sbadge.st-published { background: #DCFCE7; color: #15803D; }
+  .sbadge.st-hidden { background: #F1F5F9; color: #64748B; }
+  .scat { font-weight: 700; color: #2F6BFF; }
+  .scaret { color: #94A3B8; font-size: var(--fs-3); }
+  .sedit { padding: 0 8px 8px; }
+  .pager { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 0; font-size: var(--fs-2); font-weight: 700; color: #475569; }
+  .pager button { padding: 7px 14px; border: 1px solid #E1E9F5; background: var(--color-card); border-radius: 999px; font-family: inherit; font-size: var(--fs-2); font-weight: 700; color: #12213B; cursor: pointer; }
+  .pager button:disabled { opacity: .4; cursor: default; }
+`;
 
 function Field({ label, children }) {
   return (
