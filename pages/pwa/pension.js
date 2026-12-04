@@ -8,13 +8,14 @@ import AssetMapTitle from "../../components/AssetMapTitle";
 import SegTabs from "../../components/shared/SegTabs";
 import useSwipeTabs from "../../components/shared/useSwipeTabs";
 import * as P from "../../lib/pension";
-import { pensionCreditLimitCombined } from "../../lib/taxRules"; // [S39 EB-1] 세액공제 합산 한도(원)
+import { pensionCreditLimitCombined, acctRule } from "../../lib/taxRules"; // [S39 EB-1] 세액공제 합산 한도(원) · [D11] 연금저축 단독 한도
 import { getTrader } from "../../lib/trader";
 // [S41-0 선행-2] 연금 계좌(개인연금·퇴직연금)로 직접 입력한 ETF/펀드 보유를 연금 화면에 표시·수정·삭제·추가.
 import { getHoldings, getOtherAssets, removeEtf, updateEtfAvg, removeOtherAsset, updateOtherAsset, addOtherAsset, inferMarket } from "../../lib/etfHoldings";
 import { EtfForm } from "../../components/shared/AssetForms";
 import { classifyEtf } from "../../lib/etfClassify"; // [S45 SE] 투자지역(국내/해외) 분류
 import { logInterest } from "../../lib/interestLog"; // [S48-2] 연금 할 일 [완료] 성공 act(10)
+import { pensionSourceLabel, pensionIsStale, pensionCopy } from "../../lib/pensionCopy"; // [D2·D3/문구]
 
 const man = (v) => (v == null ? "-" : `${Math.round(Number(v) / 1e4).toLocaleString()}만`);
 const uk = (v, d = 2) => (v == null ? "-" : `${(Number(v) / 1e8).toFixed(d)}억`);
@@ -83,6 +84,7 @@ export default function PensionPage() {
   //   조회 실패를 '없음'으로 바꾸지 않는다: loading|ok|empty|error 구분(EA-3와 동일 원칙).
   const [cal, setCal] = useState(null);
   const [calStatus, setCalStatus] = useState("loading");
+  const [calOpen, setCalOpen] = useState(false); // [D10/연금] 거래 리듬 달력 기본 접힘
   // [S45 SE] 연금 리밸런싱 — 계좌 ETF를 현재가로 평가해 국내/해외 배분 vs 목표 → 조정 금액.
   const [penQuotes, setPenQuotes] = useState({}); // ticker → { price, currency }
   const [penFx, setPenFx] = useState(null);
@@ -303,6 +305,89 @@ export default function PensionPage() {
         <div className="pen-lead">{(LEAD[acct.type] || {}).ic} <b>{acct.label}</b> · {(LEAD[acct.type] || {}).t || "진단·오늘 할 일·리밸런싱"}</div>
       </div>
 
+      {/* [D10/연금] 평가·진단을 첫 화면으로 — 세액공제·직접 입력·리밸런싱·거래 리듬 달력은 그 아래로 옮겼다. */}
+      {snapStatus === "loading" ? (
+        <div className="pen-skel" aria-busy="true">불러오는 중…</div>
+      ) : snapStatus === "error" ? (
+        /* [S39 EA-3] 조회 실패 — '데이터 없음'으로 바꾸지 않는다. 재시도 경로를 준다. */
+        <section className="card pen-empty">
+          <p><b>{acct.label}</b> 정보를 불러오지 못했습니다. 네트워크·서버 상태 때문일 수 있어요.</p>
+          <button className="pen-btn" onClick={() => load()}>다시 시도</button>
+        </section>
+      ) : !snap ? (
+        <section className="card pen-empty">
+          <p>아직 <b>{acct.label}</b> 스냅샷이 없습니다. 증권사 화면을 붙여넣어 시작하세요.</p>
+          <button className="pen-btn" onClick={() => setPasteOpen(true)}>증권사 화면 붙여넣기</button>
+        </section>
+      ) : (
+        <>
+          {/* 요약 히어로 — 다른 자산 페이지 히어로와 동일 스타일 */}
+          <section className="hero">
+            <div className="pen-eyebrow"><span>📊 {acct.label} 평가</span><span className="pen-asof">기준일 {snap.base_date || snap.as_of}{snap.source ? ` · ${pensionSourceLabel(snap.source)}` : ""}{pensionIsStale(snap.base_date || snap.as_of) && <span className="pen-badge" style={{ marginLeft: 6, color: "var(--color-warning)", borderColor: "var(--color-warning)" }}>갱신 필요</span>}</span></div>
+            <div className="pen-total">{uk(snap.total_value)}<span>원</span></div>
+            <div className="pen-sub">{man(snap.total_value)}원</div>
+            <div className="pen-rets">
+              <span>누적 {pct(snap.ret_cum_pct)}</span>
+              <span>연평균 {pct(snap.ret_annual_pct)}</span>
+              <span>올해 {pct(snap.ret_ytd_pct)}</span>
+            </div>
+          </section>
+
+          {/* 위험자산 게이지(DC) */}
+          {risk && (
+            <section className="card">
+              <h2 className="pen-h">위험자산 한도</h2>
+              <RiskGauge risk={risk} />
+              <div className="pen-hint">법정 70% · 운영 {Math.round((risk.cap_operating || 0.6) * 100)}% · 여유 {man(risk.headroom_legal)}원</div>
+              {risk.mismatch && <p className="pen-warn">⚠ 상품 분류가 화면값과 어긋나 계획을 활성화하지 않습니다.</p>}
+            </section>
+          )}
+
+          {/* 오늘 할 일 */}
+          <section className="card">
+            <h2 className="pen-h">오늘 할 일</h2>
+            {actions && actions.length ? actions.map((a) => (
+              <div key={a.action_id} className="pen-todo">
+                <div className="pen-todo-main">
+                  <b>{a.action_type}</b> {a.name || ""} {a.qty ? `${a.qty}주` : (a.amount ? man(a.amount) + "원" : "")}
+                  {a.reason && <div className="pen-todo-why">{a.reason}</div>}
+                </div>
+                {a.status === "PENDING" && a.action_type !== "CHECK" && a.action_type !== "REVIEW" && (
+                  <button className="pen-btn sm" onClick={() => complete(a.action_id)}>완료</button>
+                )}
+                {a.status !== "PENDING" && <span className="pen-badge">{a.status}</span>}
+              </div>
+            )) : actionsStatus === "error" ? (
+              /* [S38 EF-05] 조회 실패를 '계획 없음'으로 바꾸지 않는다 — 재시도 경로 제공. */
+              <div className="pen-plan-cta">
+                <p className="pen-muted">오늘 할 일을 불러오지 못했습니다(네트워크·서버 상태).</p>
+                <button className="pen-btn sm" onClick={() => load()}>다시 시도</button>
+              </div>
+            ) : (
+              <div className="pen-plan-cta">
+                <p className="pen-muted">아직 리밸런싱 계획이 없습니다. 목표 배분으로 분할 실행 계획을 세워보세요.</p>
+                <button className="pen-btn sm" onClick={makePlanNow}>리밸런싱 계획 세우기</button>
+              </div>
+            )}
+          </section>
+
+          {/* 진단 카드 */}
+          <section className="card">
+            <h2 className="pen-h">진단</h2>
+            {cards && cards.length ? cards.map((c, i) => (
+              <div key={i} className="pen-diag" style={{ borderLeftColor: P.SEV_COLOR[c.severity] }}>
+                <div className="pen-diag-h"><b>{pensionCopy(c.title)}</b><span className="pen-sev" style={{ color: P.SEV_COLOR[c.severity] }}>{c.severity}</span></div>
+                <div className="pen-diag-v">{pensionCopy(c.value_label)}</div>
+                {c.why && <div className="pen-muted">{pensionCopy(c.why)}</div>}
+              </div>
+            )) : cardsStatus === "error" ? (
+              /* [S38 EF-05] 조회 실패를 '데이터 없음'으로 바꾸지 않는다. */
+              <div className="pen-plan-cta"><p className="pen-muted">진단을 불러오지 못했습니다(네트워크·서버 상태).</p><button className="pen-btn sm" onClick={() => load()}>다시 시도</button></div>
+            ) : <p className="pen-muted">진단할 데이터가 없습니다.</p>}
+          </section>
+        </>
+      )}
+
       {/* [S39 EB-1] 올해 세액공제 납입액 입력 — 개인연금+퇴직연금 '합산'·연도 태깅. 계좌/스냅샷 상태와 무관하게 항상 표시. */}
       {(() => {
         const y = new Date().getFullYear();
@@ -342,7 +427,7 @@ export default function PensionPage() {
             {contribYear != null && contribYear !== y && (
               <div style={{ marginTop: 8, fontSize: "0.7rem", color: "var(--color-warning-ink, var(--color-warning))", lineHeight: 1.4 }}>⚠ 마지막 입력은 {contribYear}년 값입니다. 올해({y}년) 납입액을 다시 입력해 주세요.</div>
             )}
-            <div style={{ marginTop: 8, fontSize: "0.68rem", color: "var(--color-ink-3)", lineHeight: 1.4 }}>세액공제 한도(개인연금+퇴직연금 합산) {limitMan.toLocaleString()}만원 기준. 총 납입 가능 한도와는 다릅니다. 참고용 · 세무자문 아님.</div>
+            <div style={{ marginTop: 8, fontSize: "0.68rem", color: "var(--color-ink-3)", lineHeight: 1.4 }}>세액공제 한도는 <b>연금저축 단독 {Math.round((acctRule("개인연금").tax_credit_limit_won || 0) / 1e4).toLocaleString()}만원 / IRP 합산 {limitMan.toLocaleString()}만원</b>입니다. 이 칸은 IRP 합산({limitMan.toLocaleString()}만원) 기준이고, 진단의 연금저축 공제 한도는 단독 한도입니다. 총 납입 가능 한도와는 다릅니다. 참고용 · 세무자문 아님.</div>
           </section>
         );
       })()}
@@ -446,10 +531,12 @@ export default function PensionPage() {
         const roleDays = cal.filter((d) => d.role && CAL_ROLE[d.role]);
         return (
           <section className="card" style={{ marginTop: 10 }}>
-            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: 2 }}>
-              <div style={{ fontSize: "0.86rem", fontWeight: 800 }}>🗓️ 거래 리듬</div>
-              <div style={{ fontSize: "0.68rem", color: "var(--color-ink-3)" }}>{acct.label} · 앞으로 {Math.round(cal.length / 7)}주</div>
-            </div>
+            <button type="button" onClick={() => setCalOpen((v) => !v)} aria-expanded={calOpen}
+              style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: calOpen ? 2 : 0, width: "100%", border: "none", background: "none", padding: 0, cursor: "pointer", color: "inherit", textAlign: "left" }}>
+              <div style={{ fontSize: "0.86rem", fontWeight: 800 }}>🗓️ 거래 리듬{!calOpen && roleDays.length > 0 ? <span style={{ fontWeight: 600, fontSize: "0.72rem", color: "var(--color-ink-3)" }}> · 다음 {CAL_ROLE[roleDays[0].role].label} {calParse(roleDays[0].date).md}</span> : null}</div>
+              <div style={{ fontSize: "0.68rem", color: "var(--color-ink-3)" }}>{acct.label} · 앞으로 {Math.round(cal.length / 7)}주 {calOpen ? "▴ 접기" : "▾ 펼치기"}</div>
+            </button>
+            {calOpen && (<>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
               {Object.entries(CAL_ROLE).map(([k, v]) => (
                 <span key={k} style={{ fontSize: "0.66rem", color: "var(--color-ink-3)", display: "inline-flex", alignItems: "center", gap: 3 }}>
@@ -494,91 +581,10 @@ export default function PensionPage() {
                 })}
               </div>
             )}
+            </>)}
           </section>
         );
       })()}
-
-      {snapStatus === "loading" ? (
-        <div className="pen-skel" aria-busy="true">불러오는 중…</div>
-      ) : snapStatus === "error" ? (
-        /* [S39 EA-3] 조회 실패 — '데이터 없음'으로 바꾸지 않는다. 재시도 경로를 준다. */
-        <section className="card pen-empty">
-          <p><b>{acct.label}</b> 정보를 불러오지 못했습니다. 네트워크·서버 상태 때문일 수 있어요.</p>
-          <button className="pen-btn" onClick={() => load()}>다시 시도</button>
-        </section>
-      ) : !snap ? (
-        <section className="card pen-empty">
-          <p>아직 <b>{acct.label}</b> 스냅샷이 없습니다. 증권사 화면을 붙여넣어 시작하세요.</p>
-          <button className="pen-btn" onClick={() => setPasteOpen(true)}>증권사 화면 붙여넣기</button>
-        </section>
-      ) : (
-        <>
-          {/* 요약 히어로 — 다른 자산 페이지 히어로와 동일 스타일 */}
-          <section className="hero">
-            <div className="pen-eyebrow"><span>📊 {acct.label} 평가</span><span className="pen-asof">기준일 {snap.base_date || snap.as_of} · {snap.source}</span></div>
-            <div className="pen-total">{uk(snap.total_value)}<span>원</span></div>
-            <div className="pen-sub">{man(snap.total_value)}원</div>
-            <div className="pen-rets">
-              <span>누적 {pct(snap.ret_cum_pct)}</span>
-              <span>연평균 {pct(snap.ret_annual_pct)}</span>
-              <span>올해 {pct(snap.ret_ytd_pct)}</span>
-            </div>
-          </section>
-
-          {/* 위험자산 게이지(DC) */}
-          {risk && (
-            <section className="card">
-              <h2 className="pen-h">위험자산 한도</h2>
-              <RiskGauge risk={risk} />
-              <div className="pen-hint">법정 70% · 운영 {Math.round((risk.cap_operating || 0.6) * 100)}% · 여유 {man(risk.headroom_legal)}원</div>
-              {risk.mismatch && <p className="pen-warn">⚠ 상품 분류가 화면값과 어긋나 계획을 활성화하지 않습니다.</p>}
-            </section>
-          )}
-
-          {/* 오늘 할 일 */}
-          <section className="card">
-            <h2 className="pen-h">오늘 할 일</h2>
-            {actions && actions.length ? actions.map((a) => (
-              <div key={a.action_id} className="pen-todo">
-                <div className="pen-todo-main">
-                  <b>{a.action_type}</b> {a.name || ""} {a.qty ? `${a.qty}주` : (a.amount ? man(a.amount) + "원" : "")}
-                  {a.reason && <div className="pen-todo-why">{a.reason}</div>}
-                </div>
-                {a.status === "PENDING" && a.action_type !== "CHECK" && a.action_type !== "REVIEW" && (
-                  <button className="pen-btn sm" onClick={() => complete(a.action_id)}>완료</button>
-                )}
-                {a.status !== "PENDING" && <span className="pen-badge">{a.status}</span>}
-              </div>
-            )) : actionsStatus === "error" ? (
-              /* [S38 EF-05] 조회 실패를 '계획 없음'으로 바꾸지 않는다 — 재시도 경로 제공. */
-              <div className="pen-plan-cta">
-                <p className="pen-muted">오늘 할 일을 불러오지 못했습니다(네트워크·서버 상태).</p>
-                <button className="pen-btn sm" onClick={() => load()}>다시 시도</button>
-              </div>
-            ) : (
-              <div className="pen-plan-cta">
-                <p className="pen-muted">아직 리밸런싱 계획이 없습니다. 목표 배분으로 분할 실행 계획을 세워보세요.</p>
-                <button className="pen-btn sm" onClick={makePlanNow}>리밸런싱 계획 세우기</button>
-              </div>
-            )}
-          </section>
-
-          {/* 진단 카드 */}
-          <section className="card">
-            <h2 className="pen-h">진단</h2>
-            {cards && cards.length ? cards.map((c, i) => (
-              <div key={i} className="pen-diag" style={{ borderLeftColor: P.SEV_COLOR[c.severity] }}>
-                <div className="pen-diag-h"><b>{c.title}</b><span className="pen-sev" style={{ color: P.SEV_COLOR[c.severity] }}>{c.severity}</span></div>
-                <div className="pen-diag-v">{c.value_label}</div>
-                {c.why && <div className="pen-muted">{c.why}</div>}
-              </div>
-            )) : cardsStatus === "error" ? (
-              /* [S38 EF-05] 조회 실패를 '데이터 없음'으로 바꾸지 않는다. */
-              <div className="pen-plan-cta"><p className="pen-muted">진단을 불러오지 못했습니다(네트워크·서버 상태).</p><button className="pen-btn sm" onClick={() => load()}>다시 시도</button></div>
-            ) : <p className="pen-muted">진단할 데이터가 없습니다.</p>}
-          </section>
-        </>
-      )}
 
       {/* 가구 요약 */}
       {household && (
@@ -588,9 +594,9 @@ export default function PensionPage() {
             <button className="pen-btn sm ghost" onClick={() => setGoalOpen(true)}>목표 설정{curPreset ? ` · ${curPreset}` : ""}</button>
           </div>
           <div className="pen-total sm">{man(household.total_value)}<span>원</span></div>
-          <div className="pen-muted">기준일 {household.base_date || "-"}</div>
+          <div className="pen-muted">기준일 {household.base_date || "-"}{pensionIsStale(household.base_date) && <span className="pen-badge" style={{ marginLeft: 6, color: "var(--color-warning)", borderColor: "var(--color-warning)" }}>갱신 필요</span>}</div>
           {(household.cards || []).slice(0, 3).map((c, i) => (
-            <div key={i} className="pen-hcard"><span style={{ color: P.SEV_COLOR[c.severity] }}>●</span> {c.title} · {c.value_label}</div>
+            <div key={i} className="pen-hcard"><span style={{ color: P.SEV_COLOR[c.severity] }}>●</span> {pensionCopy(c.title)} · {pensionCopy(c.value_label)}</div>
           ))}
         </section>
       )}

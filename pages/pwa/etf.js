@@ -283,7 +283,7 @@ export default function EtfDashboard() {
       const mkt = inferMarket(tk, list.find((h) => h.ticker === tk)?.market);
       fetch(`/api/etf/quote?ticker=${encodeURIComponent(tk)}&market=${mkt}&t=${Date.now()}`)
         .then((r) => r.json())
-        .then((d) => { if (d?.ok) { setQuotes((q) => ({ ...q, [tk]: { price: d.price, currency: d.currency, date: d.date } })); setQuotesAt(Date.now()); } })
+        .then((d) => { if (d?.ok) { setQuotes((q) => ({ ...q, [tk]: { price: d.price, currency: d.currency, date: d.date, source: d.source || null } })); setQuotesAt(Date.now()); } })
         .catch(() => {});
     });
   }, []);
@@ -1635,7 +1635,7 @@ export default function EtfDashboard() {
           {formMsg && <div className="mf-msg">{formMsg}</div>}
         </div>
         )}
-        <div className="me-foot">시세는 공개 소스(stooq)에서 5분 캐시로 자동 갱신 · USD는 환율 {fxRate ? `${Math.round(fxRate).toLocaleString()}원` : "조회 중"}{fxRate ? (liveFx?.rate ? (liveFx.date === todayKST ? "(오늘 기준)" : liveFx.date ? `(${liveFx.date} 기준)` : "(기준일 미확인)") : "(기준일 미확인)") : ""}로 원화 환산 · 참고용 · 신규 매수/매도는 우측 하단 “+”</div>
+        <div className="me-foot">{/* [D7/문구] 소스명은 하드코딩하지 않고 시세 응답 source 에서 읽는다 */}{(() => { const srcs = [...new Set(Object.values(quotes).map((q) => q?.source).filter(Boolean))]; return srcs.length ? `시세는 공개 소스(${srcs.join("·")})에서 5분 캐시로 자동 갱신` : "시세 소스 확인 중(5분 캐시로 자동 갱신)"; })()} · USD는 환율 {fxRate ? `${Math.round(fxRate).toLocaleString()}원` : "조회 중"}{fxRate ? (liveFx?.rate ? (liveFx.date === todayKST ? "(오늘 기준)" : liveFx.date ? `(${liveFx.date} 기준)` : "(기준일 미확인)") : "(기준일 미확인)") : ""}로 원화 환산 · 참고용 · 신규 매수/매도는 우측 하단 “+”</div>
       </section>
       )}
 

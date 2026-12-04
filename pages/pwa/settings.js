@@ -309,7 +309,7 @@ export default function Settings() {
               <button className={`sw ${pushOn ? "on" : ""}`} disabled={pushBusy} onClick={togglePush} aria-label="푸시 토글"><span className="knob" /></button>
             </div>
             {pushMsg && <div className="msg">{pushMsg}</div>}
-            <div className="hint">텔레그램 알림·매매신호·리포트를 폰 푸시로 동시 수신합니다.</div>
+            <div className="hint">매매신호·리포트를 폰 푸시로도 받습니다.</div>
             {/* [S30-7] 주간 리포트가 왜 아직 안 오는지 — 빈 상태를 설명(판단이 쌓여야 시작). */}
             <div className="hint">📅 주간 리포트는 <b>판단 기록이 쌓이면 월요일 아침</b>에 보내드립니다.</div>
           </div>
@@ -431,11 +431,10 @@ export default function Settings() {
             <div className="k">연동</div>
             <div className="row">
               <span className="l">텔레그램</span>
-              <span className="badge" style={{ color: teleConnected ? "var(--color-success)" : "var(--color-ink-3)", borderColor: teleConnected ? "var(--color-success)" : "var(--color-ink-3)" }}>
-                {teleConnected ? "연결됨" : "미연결"}
-              </span>
+              {/* [D5/문구] 텔레그램 계정 동결(12-04 확인) — 봇 상태(health)와 무관하게 받는 쪽이 끊겼다. '연결됨' 표기 금지. */}
+              <span className="badge" style={{ color: "var(--color-warning)", borderColor: "var(--color-warning)" }}>연결 안 됨(계정 동결)</span>
             </div>
-            <div className="hint">매매신호와 리포트를 텔레그램으로도 받습니다. 승인·주문은 앱에서 하세요.</div>
+            <div className="hint">매매신호와 리포트는 Discord 채널로 보냅니다(보내기 전용). 텔레그램은 계정이 동결돼 받을 수 없습니다. 승인·주문은 앱에서 하세요.</div>
             {/* [S31-6] 증권 계좌 개설 제휴 — 계약 전에는 렌더 안 됨(active:false) */}
             <PartnerCard place="settings" />
           </div>
@@ -562,7 +561,7 @@ export default function Settings() {
               const op = Array.isArray(ops) ? ops.find((x) => String(x.id).toUpperCase() === t) : null;
               const eng = engineState(st); // [S38 DA-3] 가동/중단/확인 안 됨 — st.ok 단독 판단 금지
               // 채널 연동: ops.channels 우선, 없으면 텔레그램은 시스템 상태로 추정, 카톡은 미연동 기본
-              const tg = op?.channels?.tg ?? (teleConnected ? "on" : "off");
+              const tg = op?.channels?.tg ?? "off"; // [D5/문구] 계정 동결 — 봇 health 로 '연동' 추정하지 않는다
               const kakao = op?.channels?.kakao ?? "off";
               const chBadge = (label, state) => {
                 const on = state === "on", pending = state === "pending";
