@@ -1,7 +1,7 @@
 // ONE-HUB v10 — ETF / Asset Intelligence 대시보드 (P7, 작업지시서 §11.2)
 // 독립 라우트. 확정값(수익3단분해·세금·중복도)은 진한색/실선. 예측(Forecast)은 시나리오 투영(참고용·확정 아님).
 // ★ 단일 점수 블랙박스 금지 — Portfolio Score는 구성요소를 펼쳐 보여준다(§11.2).
-import { cachedJson } from "../../lib/quoteCache";
+import { cachedJson, clearQuoteCache } from "../../lib/quoteCache";
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/router";
 import BottomNav from "../../components/BottomNav";
@@ -156,6 +156,8 @@ export default function EtfDashboard() {
   const [editHold, setEditHold] = useState(null);             // 수정 중인 보유 객체(ticker/account/avgCcy 참조)
   const [editVals, setEditVals] = useState({ avgPrice: "", buyDate: "", acqFx: "" });
   const [fxBusy, setFxBusy] = useState(false);                // 취득일 환율 조회 중
+  // [B1 12-04] 서버 포지션(엔진 user_positions) 수정 시트 — 단가·취득환율·취득일 '값 대체'. 수량은 바꾸지 않는다.
+  const [posEdit, setPosEdit] = useState(null); // { ticker, id, qty, vals:{buy_price,buy_fx_rate,buy_date}, msg, busy }
   // [2026-08-23] 증권사 계좌내역(.xls=HTML) 파일로 일괄 입력 — 미래에셋 등 "계좌별잔고" 내보내기 형식.
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkRows, setBulkRows] = useState([]); // [{id,name,ticker,account,shares,avgPrice,ccy,market,skip}]
@@ -344,6 +346,52 @@ export default function EtfDashboard() {
     setTimeout(() => setRefreshing(false), 700);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [positions, holdings, refreshQuotes]);
+
+  // [B1 12-04] 서버 포지션 수정 — 엔진 PUT /api/etf/positions(UPDATE 전용, INSERT 없음 → 수량 2배 위험 없음).
+  //   ★한 종목에 로트(행)가 2개 이상이면 어느 행을 바꿀지 모호 → 열지 않는다(가드).
+  const openPosEdit = async (ticker) => {
+    setPosEdit({ ticker, msg: "불러오는 중…", busy: true });
+    try {
+      const r = await fetch(`/api/pwa/etf/positions?trader=${getTrader()}&t=${Date.now()}`).then((x) => x.json());
+      if (!Array.isArray(r?.positions)) throw new Error(r?.error || "포지션 조회 실패");
+      const lots = r.positions.filter((x) => String(x.ticker).toUpperCase() === String(ticker).toUpperCase());
+      if (lots.length !== 1) {
+        setPosEdit({ ticker, msg: lots.length === 0 ? "서버에 이 종목 행이 없습니다." : `이 종목은 매수 기록이 ${lots.length}건이라 화면에서 수정할 수 없습니다(서버에서 행별 수정).`, busy: false, blocked: true });
+        return;
+      }
+      const l = lots[0];
+      setPosEdit({ ticker, id: l.id, qty: l.quantity, msg: "", busy: false,
+        vals: { buy_price: l.buy_price != null ? String(l.buy_price) : "", buy_fx_rate: l.buy_fx_rate != null ? String(l.buy_fx_rate) : "", buy_date: l.buy_date || "" } });
+    } catch (e) {
+      setPosEdit({ ticker, msg: `조회 실패: ${e.message}`, busy: false, blocked: true });
+    }
+  };
+  const savePosEdit = async () => {
+    if (!posEdit?.id) return;
+    const v = posEdit.vals;
+    const px = Number(v.buy_price), fx = Number(v.buy_fx_rate);
+    if (!(px > 0)) return setPosEdit((e) => ({ ...e, msg: "매입단가를 확인하세요." }));
+    if (v.buy_fx_rate !== "" && !(fx > 0)) return setPosEdit((e) => ({ ...e, msg: "취득환율을 확인하세요." }));
+    if (v.buy_date !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(v.buy_date)) return setPosEdit((e) => ({ ...e, msg: "취득일은 YYYY-MM-DD 형식입니다." }));
+    setPosEdit((e) => ({ ...e, busy: true, msg: "저장 중…" }));
+    try {
+      const body = { id: posEdit.id, buy_price: px };
+      if (v.buy_fx_rate !== "") body.buy_fx_rate = fx;
+      if (v.buy_date !== "") body.buy_date = v.buy_date;
+      const resp = await fetch(`/api/pwa/etf/positions?trader=${getTrader()}`, {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok || !d?.ok) throw new Error(d?.error || `HTTP ${resp.status}`);
+      const q = d.position?.quantity;
+      setPosEdit(null);
+      clearQuoteCache();
+      refreshAll();
+      if (q != null && posEdit.qty != null && Number(q) !== Number(posEdit.qty)) setErr(`${posEdit.ticker} 수량이 ${posEdit.qty}→${q} 로 바뀌었습니다 — 확인 필요`);
+    } catch (e) {
+      setPosEdit((x) => ({ ...x, busy: false, msg: `저장 실패: ${e.message}` }));
+    }
+  };
 
   // [실시간] "N초 전 갱신" 표기 문자열
   const freshLabel = (() => {
@@ -1367,8 +1415,25 @@ export default function EtfDashboard() {
                   <span className="eright">
                     <span className={`ett ${sign(tot)}`}>{pct(tot)}</span>
                     {profit != null && <span className={`eprofit ${sign(profit)}`}>{profit >= 0 ? "+" : ""}{won(profit)}</span>}
+                    <button className="me-edit" onClick={() => (posEdit?.ticker === p.ticker ? setPosEdit(null) : openPosEdit(p.ticker))} aria-label={`${p.ticker} 수정`}>수정</button>
                   </span>
                 </div>
+                {posEdit?.ticker === p.ticker && (
+                  <div className="pos-edit">
+                    {posEdit.vals && (<>
+                      <label>매입단가($)<input type="number" inputMode="decimal" value={posEdit.vals.buy_price}
+                        onChange={(e) => setPosEdit((x) => ({ ...x, vals: { ...x.vals, buy_price: e.target.value } }))} /></label>
+                      <label>취득환율(원/$)<input type="number" inputMode="decimal" value={posEdit.vals.buy_fx_rate} placeholder="미입력"
+                        onChange={(e) => setPosEdit((x) => ({ ...x, vals: { ...x.vals, buy_fx_rate: e.target.value } }))} /></label>
+                      <label>취득일<input type="date" value={posEdit.vals.buy_date}
+                        onChange={(e) => setPosEdit((x) => ({ ...x, vals: { ...x.vals, buy_date: e.target.value } }))} /></label>
+                      <div className="pos-edit-sub">수량 {posEdit.qty}주는 그대로 둡니다(값 대체).</div>
+                      <button className="me-edit" disabled={posEdit.busy} onClick={savePosEdit}>저장</button>
+                      <button className="me-edit" disabled={posEdit.busy} onClick={() => setPosEdit(null)}>닫기</button>
+                    </>)}
+                    {posEdit.msg && <div className="pos-edit-sub">{posEdit.msg}</div>}
+                  </div>
+                )}
                 {/* [실시간 재계산] 수량(백엔드 제공 or 직접 입력) × 실측 종가 → 실시간 평가금액 */}
                 <div className="eqty">
                   <span className="eqty-lbl">수량</span>
@@ -1793,6 +1858,10 @@ export default function EtfDashboard() {
         .live-total .lt-note { font-size: var(--fs-1); color: var(--hero-ink-sub); font-weight: 500; }
         .epos { border-bottom: 1px solid var(--color-line); padding-bottom: 8px; margin-bottom: 8px; }
         .epos:last-of-type { border-bottom: none; padding-bottom: 0; margin-bottom: 0; }
+        .pos-edit { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; margin-top: 6px; }
+        .pos-edit label { display: flex; flex-direction: column; font-size: var(--fs-1); color: var(--color-ink-2); gap: 2px; }
+        .pos-edit input { width: 120px; max-width: 100%; }
+        .pos-edit-sub { width: 100%; font-size: var(--fs-1); color: var(--color-ink-3); }
         .eqty { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
         .eqty-lbl { font-size: var(--fs-1); color: var(--color-ink-3); font-weight: 700; }
         .eqty-fixed { font-size: var(--fs-2); font-weight: 700; color: var(--color-ink); }
