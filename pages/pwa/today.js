@@ -411,7 +411,7 @@ export default function TodayPage({ announcements = [] }) {
   };
   let etfRebalMsg = null;
   try {
-    const classMsg = topDriftMessage(computeClassDrift(opClass, getTargetClass()));
+    const classMsg = topDriftMessage(computeClassDrift(opClass, getTargetClass(), bd.operating_ex_pension_uk)); // [A3/자산] 자산 지도와 같은 분모
     if (classMsg && classMsg.tone === "warn") etfRebalMsg = classMsg.text;
   } catch (e) {}
   // [S23 T-6] 주간·월간·분기 훅 — 발동한 날에만 카드 1장. 기존 소스만 사용, 데이터 없으면 빈 배열.
