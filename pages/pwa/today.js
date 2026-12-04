@@ -383,6 +383,9 @@ export default function TodayPage({ announcements = [] }) {
     .filter((p) => deriveUrgency(p).rank <= 2)
     .sort((a, b) => deriveUrgency(a).rank - deriveUrgency(b).rank)
     .slice(0, 3);
+  // [D8/문구] 같은 이름 종목이 둘 이상(계좌·입력 경로가 다른 동일 종목)이면 증권사·수량을 붙여 구분한다 — 같은 문장 2건 방지.
+  const actionNameCnt = actionStocks.reduce((m, p) => { m[p.name] = (m[p.name] || 0) + 1; return m; }, {});
+  const actionName = (p) => actionNameCnt[p.name] > 1 ? `${p.name} · ${[p.broker || null, Number(p.qty) > 0 ? `${Number(p.qty).toLocaleString()}주` : null].filter(Boolean).join(" ") || "수량 미입력"}` : p.name;
   // [S23 T-3] 세그먼트 배지 — 자산=조치 종목, 부동산=신고가(지연 로드 후), ETF=배지 없음, 이야기=새 소식. 0이면 렌더 안 함.
   const segBadges = [actionStocks.length, opNotes.length, 0, (newRegions?.length || 0)];
   // 조치 근거 1줄 — KisHoldingsCard 와 동일한 목표가 잔여/손절 근접 계산.
@@ -701,9 +704,9 @@ export default function TodayPage({ announcements = [] }) {
         )}
         {/* [S24-6] 화면 위계 — flex order 로 재배치(JSX 이동 없이): ①요약 ②판단 ③주기훅 ④읽을거리. */}
         {/* [S23 T-6] 주기 훅 — 발동한 날에만(월/월초/분기초/11월) 카드 1장. 매일은 안 뜬다. */}
-        {cadenceHooks.length > 0 && (
+        {cadenceHooks.some((h) => !h.compact) && (
           <section className="card td-cadence" style={{ order: 3 }}>
-            {cadenceHooks.map((h) => (
+            {cadenceHooks.filter((h) => !h.compact).map((h) => (
               <button type="button" className="tc-row" key={h.key} onClick={() => router.push(h.href)}>
                 <span className="tc-ic">{h.icon}</span>
                 <span className="tc-body"><b className="tc-t">{h.title}</b><span className="tc-s">{h.text}</span></span>
@@ -712,6 +715,12 @@ export default function TodayPage({ announcements = [] }) {
             ))}
           </section>
         )}
+        {/* [D13/문구] 복습 표현 — 카드 대신 맨 아래 한 줄 배지(접힘). 적체는 '별도 정리 대상'으로만 표시, 지우지 않는다. */}
+        {cadenceHooks.filter((h) => h.compact).map((h) => (
+          <button type="button" className="td-compact-hook" style={{ order: 6 }} key={h.key} onClick={() => router.push(h.href)}>
+            {h.icon} 복습할 표현 <b>{h.count}</b>개{h.backlog ? <span className="td-backlog"> · 적체 — 별도 정리 대상</span> : null} ›
+          </button>
+        ))}
         {/* [S20-3] 카드0 — 오늘 1화면 요약 3행: ①총자산 ②오늘 조치할 종목 ③AI 변화. 최상단 고정. */}
         <section className="card td-sum" style={{ order: 1 }}>
           {/* 행1 — [S23 T-2] 운용자산(실거주 제외) + 운용 전일 대비 + 마지막 갱신. 실거주 없으면 총자산. */}
@@ -763,9 +772,9 @@ export default function TodayPage({ announcements = [] }) {
                 actionStocks.map((p, i) => {
                   const u = deriveUrgency(p), st = deriveStance(p);
                   return (
-                    <button type="button" className="tds-actrow" key={p.code || i} onClick={() => router.push("/pwa?tab=portfolio")}>
+                    <button type="button" className="tds-actrow" key={`${p.code || ""}-${i}`} onClick={() => router.push("/pwa?tab=portfolio")}>
                       <span className="tds-badge" style={{ color: u.color, borderColor: u.color }}>{u.badge}</span>
-                      <span className="tds-nm">{srcBadge(p.source)}{p.name}</span>
+                      <span className="tds-nm">{srcBadge(p.source)}{actionName(p)}</span>
                       <span className="tds-stance" style={{ color: st.color }}>{st.label}</span>
                       <span className="tds-reason">{actionReason(p)}</span>
                     </button>
@@ -809,7 +818,7 @@ export default function TodayPage({ announcements = [] }) {
               <span className="tds-k">AI 변화</span>
               <span className="tds-aitext">
                 {aiFreshness.stale
-                  ? <>오늘 새 매수 판단 없음{aiFreshness.analysisDate ? <> · 최근 분석 <b>{aiFreshness.analysisDate}</b></> : null}</>
+                  ? <>오늘 새 매수 판단 없음{aiFreshness.analysisDate ? <> · 최근 분석 <b>{aiFreshness.analysisLabel}</b></> : null}</>
                   : <>오늘 분석 완료{aiFreshness.diffs.length > 0 ? <> · {aiFreshness.diffs.join(" · ")}</> : null}</>}
               </span>
             </div>
@@ -1416,6 +1425,8 @@ export default function TodayPage({ announcements = [] }) {
         .td-readhead-x { margin-left: auto; font-size: var(--fs-2); color: var(--color-ink-3); }
         /* [S23 T-6] 주기 훅 카드 */
         .td-cadence { border-left: 3px solid var(--color-primary); padding: 6px 12px; }
+        .td-compact-hook { align-self: flex-start; border: 1px solid var(--color-line); background: var(--color-card); color: var(--color-ink-2); border-radius: 999px; padding: 5px 12px; font-size: var(--fs-1); cursor: pointer; font-family: var(--font-sans); }
+        .td-backlog { color: var(--color-warning-ink, var(--color-warning)); }
         .tc-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border: none; padding: 8px 2px; cursor: pointer; font-family: var(--font-sans); }
         .tc-ic { flex: none; font-size: var(--fs-6); }
         .tc-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

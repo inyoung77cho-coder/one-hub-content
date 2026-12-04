@@ -2401,7 +2401,7 @@ export default function PWADashboard({ latestReport }) {
                 <span className="ai-fresh-dot" aria-hidden="true" />
                 <span className="ai-fresh-main">
                   {aiFreshness.stale
-                    ? <>오늘({aiFreshness.realToday}) 새 매수 판단 없음{aiFreshness.analysisDate ? <> · 최근 분석 <b>{aiFreshness.analysisDate}</b></> : null}</>
+                    ? <>오늘({aiFreshness.realToday}) 새 매수 판단 없음{aiFreshness.analysisDate ? <> · 최근 분석 <b>{aiFreshness.analysisLabel}</b></> : null}</>
                     : <>오늘 분석 완료 · 매수 <b>{buyCount}</b> · 차단 <b>{blockCount}</b></>}
                 </span>
                 {aiFreshness.diffs.length > 0 && (

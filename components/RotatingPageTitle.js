@@ -1,5 +1,5 @@
 // [OS-2] 전 페이지 공통 상단 타이틀 패턴 — 고정 단어(예: "오늘")는 검정 볼드로 고정, 뒤에 붙는 단어만
-//   "종목변경" 버튼(행 맨 오른쪽)을 눌러 순환한다. 전환 중 살짝 회색으로 비쳤다 검정으로 자연스럽게
+//   "자산군 전환" 버튼(행 맨 오른쪽)을 눌러 순환한다([D9] 옛 라벨 '종목변경'은 종목 편집으로 읽혀 바꿈). 전환 중 살짝 회색으로 비쳤다 검정으로 자연스럽게
 //   자리잡는 애니메이션(사용자 피드백 반영 — 전엔 계속 회색이었음).
 //   onChange(index): 버튼으로 순환할 때마다 호출(콘텐츠 필터링용). onLabelClick: 라벨 텍스트 자체를
 //   탭했을 때만 호출(예: 즉시 다른 페이지로 이동) — 버튼 순환과는 분리된 별개 동작.
@@ -7,7 +7,7 @@
 //   허브의 ?sec= 쿼리)는 이 값을 넘겨 라벨이 항상 실제 상태와 일치하게 한다.
 import { useEffect, useState } from "react";
 
-export default function RotatingPageTitle({ fixed = "", items, buttonLabel = "종목변경", onLabelClick, onChange, compact = false, controlledIndex, mutedSuffix = false, spaced = false }) {
+export default function RotatingPageTitle({ fixed = "", items, buttonLabel = "자산군 전환", onLabelClick, onChange, compact = false, controlledIndex, mutedSuffix = false, spaced = false }) {
   const [idx, setIdx] = useState(controlledIndex ?? 0);
   const [anim, setAnim] = useState(false);
   const cur = items[idx % items.length];
@@ -72,7 +72,7 @@ export default function RotatingPageTitle({ fixed = "", items, buttonLabel = "�
         .rpt-btn {
           flex-shrink: 0; margin-left: auto; border: 1px solid var(--color-line); background: var(--color-card);
           color: var(--color-ink-2); font-size: 11.5px; font-weight: 700; padding: 6px 12px; border-radius: 999px;
-          cursor: pointer; font-family: var(--font-sans);
+          cursor: pointer; font-family: var(--font-sans); white-space: nowrap;
         }
       `}</style>
     </div>
