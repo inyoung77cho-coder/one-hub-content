@@ -373,15 +373,17 @@ export default function TodayPage({ announcements = [] }) {
   const residenceUk = bd.residence_uk != null ? Number(bd.residence_uk) : null;
   const hasResidence = residenceUk != null && residenceUk > 0.005;
   const operatingUk = bd.operating_uk != null ? Number(bd.operating_uk) : totalUk;
-  const headUk = hasResidence ? operatingUk : totalUk;               // 1행 큰 숫자
+  // [A2/자산 12-05] 1행 큰 숫자 = 운용자산(연금·실거주 제외) — 홈·자산 지도와 같은 원장 필드(대표 결정 12-05).
+  //   실거주가 없으면 operating_ex_pension_uk = total_uk. 필드가 없으면(구 원장) 실거주 있는 계정은 숫자를 비운다(합산 금지).
+  const headUk = bd.operating_ex_pension_uk != null ? Number(bd.operating_ex_pension_uk) : (hasResidence ? null : totalUk);
   // [S46 R0] 인출 계산기 기준 자산 — operating_uk 에 연금 잔액이 들어갔지만, 인출 계산은 '연금 월수령'을
   //   따로 받는다. 잔액까지 넣으면 이중 계산이라 원장의 구 정의(연금 제외) 필드를 그대로 읽는다.
   const withdrawBaseUk = hasResidence
     ? (bd.operating_ex_pension_uk != null ? Number(bd.operating_ex_pension_uk) : operatingUk)
     : totalUk;
   // [S24-1] 전일 대비 — 운용 델타 우선, 없으면(구 스냅샷) 총자산 델타로 폴백하되 라벨에 기준을 밝힌다.
-  const headDelta = hasResidence ? (assetDelta?.operating ?? assetDelta?.total ?? null) : (assetDelta?.total ?? null);
-  const headDeltaBasis = (hasResidence && assetDelta?.operating == null && headDelta != null) ? " · 총자산 기준" : "";
+  const headDelta = hasResidence ? (assetDelta?.operatingExPension ?? assetDelta?.total ?? null) : (assetDelta?.total ?? null); // [A2/자산 12-05] 머리 숫자와 같은 기준
+  const headDeltaBasis = (hasResidence && assetDelta?.operatingExPension == null && headDelta != null) ? " · 총자산 기준" : "";
   const realtyDelta = assetDelta?.residence ?? assetDelta?.realty ?? null; // 부동산(실거주) 시세 갱신 — 별도 줄
   // ── 행2: 오늘 조치할 종목 — 목표가 도달/손절 근접만(deriveUrgency rank<=2), 최대 3개
   const actionStocks = positions
