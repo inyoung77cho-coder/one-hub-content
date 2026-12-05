@@ -637,6 +637,11 @@ function ScheduleCard({ schedule }) {
         <span className="card-badge badge-gray">KST</span>
       </div>
       <div className="card-body">
+        {/* [C1/관측 12-05] 엔진이 요일별로 거른다 — 빈 배열 = 오늘(KST) 실행할 예약 작업 없음(주말 등).
+            schedule 자체가 없으면(조회 전·실패) 이 문구를 띄우지 않는다 — '없음'으로 단정하지 않는다. */}
+        {Array.isArray(schedule) && schedule.length === 0 && (
+          <div className="empty-holdings">오늘 예약된 작업이 없습니다</div>
+        )}
         <div className="timeline">
           {(schedule || []).map((ev) => (
             <div key={ev.id} className={`tl-item ${ev.status}`}>
