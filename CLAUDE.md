@@ -97,3 +97,44 @@ content/daily/   일간 리포트 md(getStaticProps로 archive 노출, GitHub Ac
 - **관심목록·웹푸시는 이미 서버**(watchlist→:5001, push_subscriptions→trading.db). 새로 만들지 말고 재사용.
 - `/api/pwa-*` 프리픽스는 middleware가 로그인 게이트로 보호(세션 필요). 공개로 두려면 목록 밖에.
 - 상세 배경·의사결정 이력은 Claude의 auto-memory(`MEMORY.md` 인덱스)에 방대하게 있음 — 새 작업 전 관련 메모리 확인.
+
+## 작업지시서 규약 (Claude outputs/*_작업지시서.md)
+
+작업은 `Claude outputs/` 의 지시서 단위로 진행한다. `/wo <번호>` 로 시작한다 (예 `/wo B2`).
+
+### 매 작업 공통 금지 — 지시서에 다시 적지 않는다
+
+- `package.json` 의 `"build": "next build --webpack"` **변경 금지**
+  (Turbopack 프로덕션 빌드는 하이드레이션을 깨고 PWA 를 멈춘다)
+- `public/sw.js` · `CACHE_VERSION` · `public/manifest.json` **수정 금지**
+  (서비스워커 사고 2회 이력. 필요하면 멈추고 보고)
+- **백엔드 배포 금지.** 엔진 배포는 `deploy_auto_trade.ps1` 7 관문만. 손 SCP 금지
+- 테스트에서 **실제 KIS API 호출 금지** — 고정 데이터 또는 모의투자만
+- `middleware.js` 의 `PROTECTED_API_PREFIXES` · `ADMIN_ONLY_API` **완화 금지**
+- `lib/ledger.js` 의 `getLedger()` **밖에서 자산 합산 금지** (불변 계약)
+- **`git add .` 금지** — 저장소 전체가 CRLF 라 유령 diff 가 생긴다. 바꾼 파일만 명시적으로 add
+- 카카오 id·닉네임·이메일·토큰, 연금 잔고, 아파트 단지명·동호수를 **로그에 남기지 말 것**
+- **실패를 가짜 문장·가짜 숫자로 바꾸지 말 것.** 없으면 없다고 표시한다
+
+### 창이 둘이다 — 커밋에 영역을 적는다
+
+자산·첫화면 작업과 AI 튜터·버니 작업이 **번호를 독립적으로** 쓴다
+(S49·S51 이 서로 다른 작업을 가리킨다). 커밋과 주석에 영역을 적는다.
+
+```
+[S57/자산] …    [B1/버니] …    [S49/튜터] …
+```
+
+다른 창의 파일(`pages/pwa/buddy.js` · `pages/pwa/tutor.js` · `:5005` 엔진)을
+바꿔야 하면 **멈추고 보고**한다.
+
+### 보고 형식
+
+- 바꾼 파일과 **각 파일에서 바꾼 줄**
+- 검증 항목 **하나씩** 의 결과 (PASS/FAIL + 근거)
+- **하지 못한 것과 그 이유**
+- 지시서가 "확인만 하고 보고" 라고 한 것의 결과
+
+### 브랜치
+
+지시서 번호로 브랜치를 만든다(`s57`, `b1`). **푸시 전에 묻는다.**
