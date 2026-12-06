@@ -38,7 +38,11 @@ $BASE = "/home/ubuntu/one-hub/etf"
 $DST = $BASE
 $SVC = "onehub-etf"
 $PY = "/home/ubuntu/one-hub/auto_trade/venv/bin/python3"   # onehub-etf.service ExecStart 와 같은 파이썬
-$PROBE = "curl -s -o /dev/null -w '%{http_code}' -X PUT http://127.0.0.1:5003/api/etf/positions"
+# [B1 12-06 첫 DryRun] ETF_API_KEY 가 설정돼 있으면 before_request(service.py:42-50)가 라우팅보다 먼저 401 을 낸다
+#   → 키 없이 찌르면 재시작 전후 모두 401 이라 판정이 안 된다. 실행 중인 onehub-etf 프로세스 환경에서 키를 읽어
+#   헤더로 넣는다(값은 출력하지 않는다). 키가 없는 서버면 빈 헤더 → 인증 생략이라 같은 탐침이 그대로 맞다.
+#   재시작 직후 MainPID 가 0 이면 키가 비어 401 → 아래 재시도 루프가 다시 찌른다.
+$PROBE = 'K=$(sudo cat /proc/$(systemctl show -p MainPID --value onehub-etf)/environ 2>/dev/null | tr "\0" "\n" | sed -n "s/^ETF_API_KEY=//p"); curl -s -o /dev/null -w "%{http_code}" -X PUT -H "X-API-Key: $K" http://127.0.0.1:5003/api/etf/positions'
 $D = Get-Date -Format "yyyyMMdd_HHmmss"
 
 function Invoke-Remote([string]$script) {
@@ -93,7 +97,7 @@ Write-Host "OK   덮어쓰기 차단 통과"
 
 # ── 게이트 3b: 재시작 전 PUT 탐침(읽기 전용) — 405(미배포)여야 한다 ──
 #   400 = 이미 PUT 이 떠 있다(배포됨) · 그 외 = 모르는 상태 → 둘 다 멈추고 보고.
-$pre = (ssh -i $KEY $SRV $PROBE | Select-Object -Last 1)
+$pre = (Invoke-Remote $PROBE | Select-Object -Last 1)   # base64 로 보낸다 — PS 5.1 이 ssh 인자의 큰따옴표를 지운다
 if ($pre) { $pre = $pre.Trim() }
 if ($pre -ne "405") {
   if ($pre -eq "400") { Write-Host "[중단] 재시작 전 PUT = 400 — 이미 배포된 상태입니다(작업지시서 §2: §3 건너뛰고 §4)" }
