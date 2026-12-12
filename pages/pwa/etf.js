@@ -2,7 +2,8 @@
 // 독립 라우트. 확정값(수익3단분해·세금·중복도)은 진한색/실선. 예측(Forecast)은 시나리오 투영(참고용·확정 아님).
 // ★ 단일 점수 블랙박스 금지 — Portfolio Score는 구성요소를 펼쳐 보여준다(§11.2).
 import { cachedJson, clearQuoteCache } from "../../lib/quoteCache";
-import { useEffect, useState, useCallback } from "react";
+import { decomp } from "../../lib/etfDecomp"; // [S59/자산] 총손익·수익분해 한 기준
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { useRouter } from "next/router";
 import BottomNav from "../../components/BottomNav";
 import AppHeader from "../../components/AppHeader";
@@ -761,32 +762,38 @@ export default function EtfDashboard() {
   }));
   const myTotal = okHoldings.reduce((acc, h) => { const m = holdingMetrics(h); return acc + (m.valueKrw || 0); }, 0);
 
-  // [등록 ETF] 수량(백엔드 제공 우선, 없으면 사용자 입력) + 실측 종가 기반 실시간 평가금액
+  // [S59/자산] 이 화면의 총손익·수익률은 전부 D 하나에서 읽는다(상단·수익 분해·결론·점수·종목행).
+  //   실측 종가 × 오늘 환율 기준. 실측 종가가 하나도 없을 때만 서버 스냅샷으로 폴백하고 그렇게 표시한다.
+  const D = useMemo(() => decomp({
+    positions: (report?.positions || []).map((p) => ({ ...p, qty: p.qty ?? p.shares ?? p.quantity ?? posQty[String(p.ticker).toUpperCase()] ?? null })),
+    quotes, fxRate,
+  }), [report, quotes, fxRate, posQty]);
+  const rowOf = (p) => D.rows[String(p.ticker).toUpperCase()] || null;
+  // [등록 ETF] 종목별 실시간 평가금액 — 실측 종가가 있는 종목만(서버 종가를 쓴 종목은 '실시간'이라 부르지 않는다).
   const posLive = (p) => {
-    const qty = p.qty ?? p.shares ?? p.quantity ?? posQty[String(p.ticker).toUpperCase()] ?? null;
-    const q = quotes[p.ticker];
-    if (!(qty > 0) || !q?.price) return { qty: qty || null, valueKrw: null, pnlPct: null };
-    const px = q.currency === "USD" ? (fxRate ? q.price * fxRate : null) : q.price;
-    if (px == null) return { qty, valueKrw: null, pnlPct: null };
-    const valueKrw = qty * px;
-    const invest = p.krw_cost ?? p.invested_krw ?? p.cost_krw ?? null;
-    const pnlPct = invest ? (valueKrw / invest - 1) * 100 : null;
-    return { qty, valueKrw, pnlPct };
+    const r = rowOf(p);
+    return r?.priceSource === "live" ? { qty: r.qty, valueKrw: r.valueKrw, pnlPct: r.total } : { qty: r?.qty ?? null, valueKrw: null, pnlPct: null };
   };
-  // 실시간 총평가금액 = (수량 아는 등록 포지션) + (내 보유). 하나라도 있으면 표기.
-  const liveTotal = (() => {
-    let sum = 0, any = false;
-    positions.forEach((p) => { const l = posLive(p); if (l.valueKrw != null) { sum += l.valueKrw; any = true; } });
-    okHoldings.forEach((h) => { const v = holdingMetrics(h).valueKrw; if (v != null) { sum += v; any = true; } });
-    return any ? sum : null;
+  // 큰 숫자 = 등록 포지션 + 내 보유(직접 입력) 평가액. 취득·평가손익은 취득원화를 아는 등록 포지션만 —
+  //   나머지(직접 입력·취득환율 미입력)를 평가액에만 넣고 원가에서 빼면 손익이 부풀기 때문에 따로 밝힌다.
+  const heroLive = D.source === "live" || myTotal > 0;
+  const heroOutside = D.sum.noCostValueKrw + myTotal;
+  const heroVal = (D.sum.valueKrw ?? 0) + heroOutside;
+  const heroCost = D.sum.costKrw;
+  const heroPnl = D.sum.pnlKrw;
+  const heroPnlPct = D.sum.total;
+  // [S59/자산] 기준 한 줄 — 어느 종가·환율로 계산한 값인지 분해·결론에 함께 적는다. 모르는 값은 적지 않는다.
+  const basisText = (() => {
+    const fx2 = (v) => Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const srv = report?.as_of;
+    if (D.source !== "live") return `서버 스냅샷 종가 ${srv?.price_date || "날짜 미확인"} · 환율 ${srv?.fx != null ? `${fx2(srv.fx)}${srv.fx_date ? `(${srv.fx_date})` : ""}` : "미확인"}`;
+    const srcs = [...new Set(positions.filter((p) => rowOf(p)?.priceSource === "live").map((p) => quotes[p.ticker]?.source).filter(Boolean))];
+    const day = !D.dates ? "날짜 미확인" : D.dates.from === D.dates.to ? D.dates.to.slice(5) : `${D.dates.from.slice(5)}~${D.dates.to.slice(5)}`;
+    const at = quotesAt ? ` (${new Date(quotesAt).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false })} KST)` : "";
+    const fxTxt = fxRate ? `${fx2(fxRate)}${liveFx?.rate ? "" : `(서버 ${srv?.fx_date || "날짜 미확인"})`}` : "미확인";
+    const stale = D.stalePrice.length ? ` · ${D.stalePrice.join("·")}는 서버 종가 ${srv?.price_date || "(날짜 미확인)"}` : "";
+    return `${srcs.length ? `${srcs.join("·")} ` : ""}종가 ${day} · 환율 ${fxTxt}${at}${stale}`;
   })();
-  // [히어로 일원화] 실시간 평가(수량×실측종가)가 있으면 그걸 대표값으로, 없으면 백엔드 평가액.
-  //   평가손익·수익률도 같은 base로 재계산해 상단 큰 숫자와 일치시킨다(중복 라인 제거).
-  const heroLive = liveTotal != null;
-  const heroVal = heroLive ? liveTotal : (s?.value_krw ?? 0);
-  const heroCost = s?.krw_cost ?? 0;
-  const heroPnl = heroVal - heroCost;
-  const heroPnlPct = heroCost > 0 ? (heroVal / heroCost - 1) * 100 : (s?.total_pnl_pct ?? 0);
   // [2026-08-23] 기타 금융자산(펀드·디폴트옵션)은 위 P&L(수익률) 계산에 안 섞는다 —
   // 원가 이력이 없어 넣으면 수익률이 왜곡된다. 대신 별도 줄로 합계만 보여준다.
   const otherAssetsSum = otherAssets.reduce((acc, o) => acc + (Number(o.valueKrw) || 0), 0);
@@ -812,11 +819,8 @@ export default function EtfDashboard() {
       }
     };
     positions.forEach((p) => {
-      const l = posLive(p);
-      const cost = p.krw_cost ?? p.invested_krw ?? p.cost_krw ?? null;
-      const val = l.valueKrw != null ? l.valueKrw : (p.value_krw ?? null);
-      const pnlK = (val != null && cost != null) ? val - cost : (p.pnl_krw ?? null);
-      push(p.ticker, p.name, val, l.pnlPct != null ? l.pnlPct : (p.pnl_pct ?? null), cost, pnlK);
+      const r = rowOf(p); // [S59/자산] 상단·분해와 같은 계산 결과
+      if (r) push(p.ticker, p.name, r.valueKrw, r.total, r.costKrw, r.pnlKrw, r.costKrw == null);
     });
     okHoldings.forEach((h) => { const mm = holdingMetrics(h); push(h.ticker, h.name, mm.valueKrw, mm.pnlPct, mm.costTotal, mm.pnlKrw, mm.acqFxMissing); });
     // 비율만 아는 항목은 costKrw가 없을 수 있음 → 총수익률(pnlPct)로 매수금액 역산 보조.
@@ -981,7 +985,10 @@ export default function EtfDashboard() {
         {s ? (
           <>
             <div className="big">{won(heroVal)}<span>원</span>{heroLive && <span className="big-live">⚡실시간</span>}</div>
-            <div className="hsub">취득 {won(heroCost)} → 평가손익 <b>{won(heroPnl)}원</b> · <b>{pct(heroPnlPct)}</b>{heroLive && <span className="hsub-note"> · 수량×실측종가({liveCloseDate ? liveCloseDate.slice(5) : "최근"})</span>}</div>
+            <div className="hsub">취득 {won(heroCost)} → 평가손익 <b>{heroPnl == null ? "-" : `${won(heroPnl)}원`}</b> · <b>{pct(heroPnlPct)}</b>{heroLive && <span className="hsub-note"> · 수량×실측종가({liveCloseDate ? liveCloseDate.slice(5) : "최근"})</span>}</div>
+            {heroOutside > 0 && (
+              <div className="hsub hsub-other">이 중 {won(heroOutside)}원은 직접 입력·취득환율 미입력 종목 <span className="hsub-note">· 위 취득·평가손익에는 미포함</span></div>
+            )}
             {/* [2026-08-23] 위 큰 숫자·수익률은 티커 보유(ETF/주식)만의 것 — 펀드·디폴트옵션은
                 원가 이력이 없어 수익률 계산에 못 섞는다. 그래서 합계만 별도로 밝힌다. */}
             {otherAssetsSum > 0 && (
@@ -990,16 +997,17 @@ export default function EtfDashboard() {
             {/* [E-1] Tier 3 — 수익 분해 접힘(헤더에 요약값 노출) */}
             <button className="decomp-head" onClick={toggleDecomp} aria-expanded={decompOpen}>
               <span>📊 수익 분해</span>
-              <span className="decomp-sum">환차 기여 <b>{pct((s.fx_pure_pct || 0) + (s.cross_pct || 0))}</b> · 실질 <b>{pct(s.total_pnl_pct)}</b> <span className={`decomp-caret ${decompOpen ? "open" : ""}`}>▾</span></span>
+              <span className="decomp-sum">환차 기여 <b>{pct(D.sum.total == null ? null : D.sum.fx + D.sum.cross)}</b> · 실질 <b>{pct(D.sum.total)}</b> <span className={`decomp-caret ${decompOpen ? "open" : ""}`}>▾</span></span>
             </button>
+            <div className={`decomp-basis ${D.source === "live" ? "" : "snap"}`} data-testid="decomp-basis">기준: {basisText}</div>
             {decompOpen && (<>
               <div className="decomp">
-                <div className="drow"><span className="dk"><Term term="자체수익">ETF 자체수익 ($)</Term></span><span className={`dv ${sign(s.etf_self_pct)}`}>{pct(s.etf_self_pct)}</span></div>
-                <div className="drow"><span className="dk"><Term term="환차손익">환차손익</Term></span><span className={`dv ${sign(s.fx_pure_pct)}`}>{pct(s.fx_pure_pct)}</span></div>
-                <div className="drow"><span className="dk"><Term term="교차항">교차항</Term></span><span className={`dv ${sign(s.cross_pct)}`}>{pct(s.cross_pct)}</span></div>
-                <div className="drow total"><span className="dk"><Term term="환율 반영 실제 수익">환율 반영 수익</Term></span><span className={`dv ${sign(s.total_pnl_pct)}`}>{pct(s.total_pnl_pct)}</span></div>
+                <div className="drow"><span className="dk"><Term term="자체수익">ETF 자체수익 ($)</Term></span><span className={`dv ${sign(D.sum.self)}`}>{pct(D.sum.self)}</span></div>
+                <div className="drow"><span className="dk"><Term term="환차손익">환차손익</Term></span><span className={`dv ${sign(D.sum.fx)}`}>{pct(D.sum.fx)}</span></div>
+                <div className="drow"><span className="dk"><Term term="교차항">교차항</Term></span><span className={`dv ${sign(D.sum.cross)}`}>{pct(D.sum.cross)}</span></div>
+                <div className="drow total"><span className="dk"><Term term="환율 반영 실제 수익">환율 반영 수익</Term></span><span className={`dv ${sign(D.sum.total)}`}>{pct(D.sum.total)}</span></div>
               </div>
-              <div className="foot-note">달러 수익 {pct(s.etf_self_pct)} 위에 환율효과 {pct((s.fx_pure_pct || 0) + (s.cross_pct || 0))}가 더해진 원화 실질 수익입니다.</div>
+              <div className="foot-note">달러 수익 {pct(D.sum.self)} 위에 환율효과 {pct(D.sum.total == null ? null : D.sum.fx + D.sum.cross)}가 더해진 원화 실질 수익입니다.</div>
             </>)}
           </>
         ) : (
@@ -1013,8 +1021,9 @@ export default function EtfDashboard() {
         <div className="etf-verdict">
           <div className="ev-lead">
             <span className="ev-lbl">📌 이 포트폴리오의 결론</span>
-            <span className={`ev-metric ${sign(s.total_pnl_pct)}`}>환율 반영 수익 {pct(s.total_pnl_pct)} <span className="ev-period">(누적)</span></span>
+            <span className={`ev-metric ${sign(D.sum.total)}`}>환율 반영 수익 {pct(D.sum.total)} <span className="ev-period">(누적)</span></span>
           </div>
+          <div className={`decomp-basis ${D.source === "live" ? "" : "snap"}`} data-testid="decomp-basis">기준: {basisText}</div>
           {topRisk && <div className="ev-risk">⚠️ 핵심 리스크 · {topRisk}</div>}
         </div>
       )}
@@ -1228,7 +1237,7 @@ export default function EtfDashboard() {
         <section className="card">
           <div className="label"><Term term="Portfolio Score">Portfolio Score</Term> <span className="sub">구성요소</span></div>
           <div className="score-grid">
-            <div className="sc"><span>실질 수익률</span><b className={sign(s.total_pnl_pct)}>{pct(s.total_pnl_pct)}</b></div>
+            <div className="sc"><span>실질 수익률</span><b className={sign(D.sum.total)}>{pct(D.sum.total)}</b></div>
             <div className="sc"><span>종목 수</span><b>{positions.length}</b></div>
             <div className="sc"><span>최대 <Term term="집중도">섹터집중</Term></span><b>{overlap.sectors?.[0] ? `${overlap.sectors[0].sector} ${(overlap.sectors[0].weight * 100).toFixed(0)}%` : "-"}</b></div>
             <div className="sc"><span>예상 양도세</span><b className="neg">{won(tax.tax_all)}원</b></div>
@@ -1472,14 +1481,15 @@ export default function EtfDashboard() {
           {detailOpen && (<>
           {s && (
             <div className="ebd-sum">
-              <div className="es-item"><span className="es-k">총 투자액</span><span className="es-v">{won(s.krw_cost)}</span></div>
-              <div className="es-item"><span className="es-k">총 이익금</span><span className={`es-v ${sign(s.value_krw - s.krw_cost)}`}>{won(s.value_krw - s.krw_cost)}</span></div>
+              <div className="es-item"><span className="es-k">총 투자액</span><span className="es-v">{won(heroCost)}</span></div>
+              <div className="es-item"><span className="es-k">총 이익금</span><span className={`es-v ${sign(heroPnl)}`}>{won(heroPnl)}</span></div>
             </div>
           )}
-          {[...positions].sort((a, b) => (b.total_pnl_pct ?? b.usd_pnl_pct ?? 0) - (a.total_pnl_pct ?? a.usd_pnl_pct ?? 0)).map((p) => {
-            const invest = p.krw_cost ?? p.invested_krw ?? p.cost_krw ?? null;
-            const profit = p.pnl_krw ?? p.profit_krw ?? (p.value_krw != null && invest != null ? p.value_krw - invest : null);
-            const tot = p.total_pnl_pct ?? p.usd_pnl_pct;
+          {[...positions].sort((a, b) => (rowOf(b)?.total ?? -Infinity) - (rowOf(a)?.total ?? -Infinity) || 0).map((p) => {
+            const r = rowOf(p);
+            const invest = r?.costKrw ?? null;
+            const profit = r?.pnlKrw ?? null;
+            const tot = r?.total ?? null;
             const live = posLive(p);
             const qtyFromBackend = p.qty ?? p.shares ?? p.quantity ?? null;
             const tkU = String(p.ticker).toUpperCase();
@@ -1489,15 +1499,17 @@ export default function EtfDashboard() {
                   <span className="eleft">
                     <span className="etk">{p.ticker}</span>
                     {invest != null && <span className="einv">{won(invest)}</span>}
-                    {(() => { const q = quotes[p.ticker]; return q ? (
+                    {(() => { const q = r?.priceSource === "live" ? quotes[p.ticker] : null; return !q && r?.price ? (
+                      <span className="ecur">서버 종가 {p.currency === "KRW" ? "" : "$"}{r.price.toLocaleString()}{p.currency === "KRW" ? "원" : ""}{asof?.price_date ? ` · ${asof.price_date.slice(5)}` : ""}</span>
+                    ) : q ? (
                       <span className="ecur">종가 {q.currency === "USD" ? "$" : ""}{q.price.toLocaleString()}{q.currency === "KRW" ? "원" : ""}{q.date ? ` · ${q.date.slice(5)}` : ""}</span>
                     ) : null; })()}
                   </span>
                   <span className="emid">
-                    {p.mode === "full" ? (
-                      <><span className="eself">{pct(p.etf_self_pct)}</span><span className="echa">환차 {pct(p.fx_pure_pct)}</span></>
+                    {r?.self != null ? (
+                      <><span className="eself">{pct(r.self)}</span><span className="echa">환차 {pct(r.fx)}</span></>
                     ) : (
-                      <span className="eself sub">USD only</span>
+                      <><span className="eself sub">-</span><span className="echa">{p.mode === "full" ? "계산할 값 부족" : "취득환율 미입력"}</span></>
                     )}
                   </span>
                   <span className="eright">
@@ -1876,6 +1888,8 @@ export default function EtfDashboard() {
         .hero .hsub-other { margin-top: 4px; opacity: 0.85; }
         .hero .hsub b { color: var(--color-success); font-weight: 700; }
         .decomp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; margin-top: 16px; padding: 11px 13px; background: var(--color-card-soft); border: 1px solid var(--color-line); border-radius: var(--radius-md); color: var(--color-ink); font-family: var(--font-sans); font-size: var(--fs-3); font-weight: 700; cursor: pointer; }
+        .decomp-basis { font-size: var(--fs-1); color: var(--color-ink-3); margin-top: 6px; line-height: 1.5; word-break: keep-all; }
+        .decomp-basis.snap { display: inline-block; padding: 3px 8px; border-radius: var(--radius-sm); background: var(--color-warning-soft); color: var(--color-warning-ink, var(--color-warning)); font-weight: 700; }
         .decomp-sum { font-size: var(--fs-2); font-weight: 600; color: var(--color-ink-3); }
         .decomp-sum b { color: var(--color-ink); font-weight: 800; }
         .decomp-caret { display: inline-block; transition: transform .2s; }
