@@ -23,6 +23,7 @@ import { useTabState } from "../../lib/pwa/useTabState";
 import EtfAllocationPie from "../../components/EtfAllocationPie";
 import { recommendEtfs } from "../../lib/etfRecommend";
 import { acctTaxNote, TAX_DISCLAIMER, pensionCreditLimit, pensionCreditProgress, pensionCreditLimitCombined, acctRule } from "../../lib/taxRules";
+import { readRealized, updateRealized, buildItem, calcGain, yearSummary, yearOptions, yearOf, sellDateOf } from "../../lib/realizedPnl"; // [S62/자산] 연도별 확정 실현손익
 import Term from "../../components/Term";
 import REBAL_PRESETS from "../../data/rebalance_presets.json";
 
@@ -33,6 +34,11 @@ const won = (n) => {
   if (a >= 1e4) return `${Math.round(n / 1e4).toLocaleString()}만`;
   return Math.round(n).toLocaleString();
 };
+// [S62/자산] 해외상장 ETF 양도세 상수(22%·250만) — data/tax_rules.json 단일 소스.
+const RZ_RULE = { deductionWon: acctRule("일반").overseas_basic_deduction_won, rate: acctRule("일반").overseas_capital_gains_rate };
+const RZ_EMPTY = { ticker: "", sellDate: "", qty: "", sellPrice: "", sellFx: "", buyPrice: "", buyFx: "", feeKrw: "", gainMan: "", memo: "" };
+const kstToday = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+const signed = (n) => `${n > 0 ? "+" : ""}${won(n)}원`;
 const pct = (n) => (n == null ? "-" : `${n > 0 ? "+" : ""}${n.toFixed(2)}%`);
 const sign = (n) => (n > 0 ? "pos" : n < 0 ? "neg" : "");
 // [S4] 계좌 유형별 세제 안내 — data/tax_rules.json 단일 소스에서 로드(세율 하드코딩 제거)
@@ -227,20 +233,38 @@ export default function EtfDashboard() {
   const [bulkRows, setBulkRows] = useState([]); // [{id,name,ticker,account,shares,avgPrice,ccy,market,skip}]
   const [bulkMsg, setBulkMsg] = useState("");
   // [양도세 올해 실현 누계] 브로커 매도내역 기준 실현 양도차익 기록(클라 원장) — 연 250만 공제 추적.
-  const [realized, setRealized] = useState([]); // [{id, ticker, gainKrw, date}]
-  const [addReal, setAddReal] = useState(false);
-  const [rTicker, setRTicker] = useState(""); const [rGain, setRGain] = useState(""); const [rDate, setRDate] = useState("");
-  useEffect(() => { try { const v = JSON.parse(localStorage.getItem("onehub_etf_realized") || "[]"); if (Array.isArray(v)) setRealized(v); } catch (e) {} }, []);
-  const saveRealized = (list) => { setRealized(list); try { localStorage.setItem("onehub_etf_realized", JSON.stringify(list)); } catch (e) {} };
-  const addRealized = () => {
-    const t = String(rTicker || "").trim().toUpperCase();
-    const g = Math.round(Number(rGain) * 10000); // 입력은 만원 → 원
-    const d = rDate || new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
-    if (!t || !Number.isFinite(g) || g === 0) return;
-    saveRealized([...realized, { id: Date.now(), ticker: t, gainKrw: g, date: d }]);
-    setRTicker(""); setRGain(""); setRDate(""); setAddReal(false);
+  //   [S62/자산] 연도 선택 + 근거(수량·단가·환율·경비) 입력. 계산·저장 규칙은 lib/realizedPnl.js 한 곳.
+  const [realized, setRealized] = useState([]);
+  const [rzYear, setRzYear] = useState(null);      // null = 올해
+  const [rzExtra, setRzExtra] = useState([]);      // 사용자가 추가한 해(기록이 생기면 저절로 목록에 남는다)
+  const [rzNewYear, setRzNewYear] = useState(null); // 연도 추가 칸(null = 닫힘)
+  const [rzForm, setRzForm] = useState(null);      // null = 닫힘
+  const [rzMsg, setRzMsg] = useState("");
+  useEffect(() => {
+    const load = () => { const v = readRealized(); if (v) setRealized(v); else setRzMsg("저장된 기록을 읽지 못했습니다. 기존 기록을 지키기 위해 새로 저장하지 않습니다."); };
+    load();
+    window.addEventListener("onehub-assets-change", load); // 다른 기기 기록이 동기화로 들어오면 다시 읽는다
+    return () => window.removeEventListener("onehub-assets-change", load);
+  }, []);
+  const applyRealized = (fn) => {
+    const next = updateRealized(fn);
+    if (!next) { setRzMsg("저장하지 못했습니다. 기록은 바뀌지 않았습니다."); return false; }
+    setRealized(next); setRzMsg(""); return true;
   };
-  const delRealized = (id) => saveRealized(realized.filter((r) => r.id !== id));
+  const addRealized = () => {
+    const { item, error } = buildItem(rzForm, { today: kstToday(), id: Date.now() });
+    if (error) { setRzMsg(error); return; }
+    if (applyRealized((l) => [...l, item])) { setRzYear(yearOf(item)); setRzForm(null); }
+  };
+  const delRealized = (r) => {
+    if (!window.confirm(`${r.ticker} ${sellDateOf(r)} 실현 기록을 삭제할까요?\n되돌릴 수 없습니다.`)) return;
+    applyRealized((l) => l.filter((x) => x.id !== r.id));
+  };
+  const addRzYear = (thisYear) => {
+    const y = Number(rzNewYear);
+    if (!Number.isInteger(y) || y < 2000 || y > thisYear) { setRzMsg(`연도는 2000~${thisYear} 사이로 입력해 주세요.`); return; }
+    setRzExtra((l) => [...l, y]); setRzYear(y); setRzNewYear(null); setRzMsg("");
+  };
   const [posQty, setPosQtyState] = useState({}); // [등록 ETF] 티커별 사용자 입력 수량(백엔드 미제공 보완)
   const [quotesAt, setQuotesAt] = useState(null); // [실시간] 마지막 시세 갱신 시각(ms)
   const [nowTick, setNowTick] = useState(0);      // [실시간] 상대시간 표시용 1초 틱
@@ -764,6 +788,7 @@ export default function EtfDashboard() {
 
   // [S59/자산] 이 화면의 총손익·수익률은 전부 D 하나에서 읽는다(상단·수익 분해·결론·점수·종목행).
   //   실측 종가 × 오늘 환율 기준. 실측 종가가 하나도 없을 때만 서버 스냅샷으로 폴백하고 그렇게 표시한다.
+  const rzNow = yearSummary(realized, Number(kstToday().slice(0, 4)), RZ_RULE); // [S62/자산] 올해 확정 실현(기록 없으면 null)
   const D = useMemo(() => decomp({
     positions: (report?.positions || []).map((p) => ({ ...p, qty: p.qty ?? p.shares ?? p.quantity ?? posQty[String(p.ticker).toUpperCase()] ?? null })),
     quotes, fxRate,
@@ -1240,7 +1265,13 @@ export default function EtfDashboard() {
             <div className="sc"><span>실질 수익률</span><b className={sign(D.sum.total)}>{pct(D.sum.total)}</b></div>
             <div className="sc"><span>종목 수</span><b>{positions.length}</b></div>
             <div className="sc"><span>최대 <Term term="집중도">섹터집중</Term></span><b>{overlap.sectors?.[0] ? `${overlap.sectors[0].sector} ${(overlap.sectors[0].weight * 100).toFixed(0)}%` : "-"}</b></div>
-            <div className="sc"><span>예상 양도세</span><b className="neg">{won(tax.tax_all)}원</b></div>
+            {/* [S62/자산] 확정 실현과 미실현은 다른 금액이다 — 나란히 적고 더하지 않는다. */}
+            <div className="sc" data-testid="score-tax">
+              <span>예상 양도세</span>
+              <div className="sc-tax"><em>실현({kstToday().slice(0, 4)})</em><b>{rzNow ? `${won(rzNow.tax)}원` : "기록 없음"}</b></div>
+              <div className="sc-tax"><em>미실현 전량매도(참고)</em><b>{won(tax.tax_all)}원</b></div>
+              <button type="button" className="sc-link" onClick={() => { setTaxOpen(true); setEtfTab("rec"); }}>실현 기록 보기 ›</button>
+            </div>
             <div className="sc"><span><Term term="손익통산">손익통산</Term> 손실</span><b>{tax.losses?.map((l) => l.ticker).join(", ") || "없음"}</b></div>
             <div className="sc"><span>배당(연)</span><b className="pos">${tax.dividend_usd}</b></div>
           </div>
@@ -1409,48 +1440,84 @@ export default function EtfDashboard() {
       {/* [ETF 재구성 Phase1] 연도별 개인투자 절세 방안 — 기존 '세금·절세'(미실현 전량매도)와
           '올해 실현 양도차익'을 연도 기준 한 카드로 묶음. 일반계좌 250만 공제·손익통산. */}
       {etfTab === "rec" && taxOpen && (() => {
-        const yr = new Date(Date.now() + 9 * 3600 * 1000).getUTCFullYear();
-        const yrItems = realized.filter((r) => String(r.date).startsWith(String(yr)));
-        const net = yrItems.reduce((s, r) => s + (Number(r.gainKrw) || 0), 0);
-        const DED = 2500000;
-        const used = Math.min(DED, Math.max(0, net));
-        const remain = Math.max(0, DED - Math.max(0, net));
-        const taxY = Math.max(0, Math.round((net - DED) * 0.22));
+        const thisYear = Number(kstToday().slice(0, 4));
+        const yr = rzYear || thisYear;
+        const ys = yearSummary(realized, yr, RZ_RULE);
+        const f = rzForm;
+        const set = (k) => (e) => setRzForm({ ...f, [k]: e.target.value });
+        const preview = f && f.gainMan === "" ? calcGain(f) : null;
+        const FIELDS = [ // [키, 이름, 한 줄을 다 쓰는가, 종류]
+          ["ticker", "종목(예: SMH)", false, "text"], ["sellDate", "매도일", false, "date"],
+          ["qty", "수량"], ["feeKrw", "필요경비·수수료(원)"],
+          ["sellPrice", "매도단가($)"], ["sellFx", "매도환율(원)"],
+          ["buyPrice", "취득단가($)"], ["buyFx", "취득환율(원)"],
+          ["gainMan", "실현손익(만원, 손실은 -)", true], ["memo", "메모(선택)", true, "text"],
+        ];
         return (
-          <section className="card">
+          <section className="card" data-testid="rz-card">
             <div className="label">🧾 연도별 개인투자 절세 방안 <span className="sub">일반계좌 · 250만 공제·손익통산</span></div>
 
-            {/* (1) 올해 실현 양도차익 — 브로커 매도내역 기준 직접 입력 */}
-            <div className="op-h">📆 올해({yr}) 실현 양도차익
-              <button className="rz-add" onClick={() => setAddReal((v) => !v)}>{addReal ? "취소" : "＋ 기록"}</button>
+            {/* (1) 확정 실현 양도차익 — 브로커 매도내역 기준 직접 입력 */}
+            <div className="rz-years" role="group" aria-label="실현손익 연도 선택">
+              {yearOptions(realized, thisYear, rzExtra).map((y) => (
+                <button type="button" key={y} className={`rz-y ${y === yr ? "on" : ""}`} aria-pressed={y === yr} onClick={() => { setRzYear(y); setRzMsg(""); }}>{y}</button>
+              ))}
+              {rzNewYear == null
+                ? <button type="button" className="rz-y add" onClick={() => setRzNewYear("")}>＋ 연도</button>
+                : <span className="rz-ynew">
+                    <input className="rz-in" type="number" inputMode="numeric" placeholder="예: 2023" aria-label="추가할 연도" value={rzNewYear} onChange={(e) => setRzNewYear(e.target.value)} />
+                    <button type="button" className="rz-y" onClick={() => addRzYear(thisYear)}>추가</button>
+                  </span>}
             </div>
-            {addReal && (
+            <div className="op-h">📆 {yr}년 확정 실현 양도차익
+              <button type="button" className="rz-add" onClick={() => { setRzMsg(""); setRzForm(f ? null : { ...RZ_EMPTY, sellDate: yr === thisYear ? kstToday() : "" }); }}>{f ? "취소" : "＋ 기록"}</button>
+            </div>
+            {f && (
               <div className="rz-form">
-                <input className="rz-in" placeholder="종목(예: SMH)" value={rTicker} onChange={(e) => setRTicker(e.target.value)} />
-                <input className="rz-in num" type="number" inputMode="decimal" placeholder="실현손익(만원, 손실 -)" value={rGain} onChange={(e) => setRGain(e.target.value)} />
-                <input className="rz-in" type="date" value={rDate} onChange={(e) => setRDate(e.target.value)} />
-                <button className="rz-save" onClick={addRealized}>추가</button>
-              </div>
-            )}
-            {yrItems.length > 0 ? (
-              <div className="rz-list">
-                {yrItems.map((r) => (
-                  <div className="rz-row" key={r.id}>
-                    <span className="rz-t">{r.ticker}</span>
-                    <span className={`rz-g ${r.gainKrw >= 0 ? "up" : "dn"}`}>{r.gainKrw >= 0 ? "+" : ""}{won(r.gainKrw)}원</span>
-                    <span className="rz-d">{String(r.date).slice(5)}</span>
-                    <button className="rz-x" onClick={() => delRealized(r.id)} aria-label="삭제">✕</button>
-                  </div>
+                {FIELDS.map(([k, label, wide, type = "number"]) => (
+                  <label className={`rz-lab ${wide ? "wide" : ""}`} key={k}>
+                    {label}{k === "gainMan" ? " — 합계만 알 때. 넣으면 이 금액이 우선합니다" : ""}
+                    <input className="rz-in" type={type} inputMode={type === "number" ? "decimal" : undefined} step={type === "number" ? "any" : undefined} maxLength={k === "memo" ? 100 : undefined} aria-label={label} value={f[k]} onChange={set(k)} />
+                  </label>
                 ))}
-              </div>
-            ) : <div className="rz-empty">올해 실현 매도 기록이 없습니다. 브로커에서 판 ETF의 실현손익(만원)을 기록하면 <b>연 250만 공제 사용액</b>과 <b>올해 낼 양도세</b>를 추적합니다.</div>}
-            {yrItems.length > 0 && (
-              <div className="rz-sum">
-                <div className="rz-srow"><span>실현 누계(손익통산)</span><b className={net >= 0 ? "up" : "dn"}>{net >= 0 ? "+" : ""}{won(net)}원</b></div>
-                <div className="rz-srow"><span>연 250만 공제</span><b>사용 {won(used)} · 남은 {won(remain)}</b></div>
-                <div className="rz-srow big"><span>올해 실현 기준 양도세</span><b className="neg">{won(taxY)}원</b></div>
+                {preview != null && <div className="rz-pre" data-testid="rz-preview">계산 결과 <b>{signed(preview)}</b>{f.feeKrw === "" ? " · 필요경비 미입력(0원으로 계산)" : ""}</div>}
+                <button type="button" className="rz-save" onClick={addRealized}>추가</button>
               </div>
             )}
+            {rzMsg && <div className="rz-msg" role="alert">{rzMsg}</div>}
+            {ys ? (
+              <>
+                <div className="rz-list">
+                  {ys.items.map((r) => (
+                    <div className="rz-row" key={r.id}>
+                      <div className="rz-t">{r.ticker}
+                        <small>
+                          {r.sellPrice && r.buyPrice && r.sellFx && r.buyFx && r.qty
+                            ? `${Number(r.qty).toLocaleString()}주 × ($${r.sellPrice}×${Number(r.sellFx).toLocaleString()} − $${r.buyPrice}×${Number(r.buyFx).toLocaleString()})${r.feeKrw != null ? ` − 경비 ${Number(r.feeKrw).toLocaleString()}원` : " · 경비 미입력"}${r.src === "input" ? " · 금액은 직접 입력" : ""}`
+                            : "금액 직접 입력 · 계산 근거 없음"}
+                          {r.memo ? ` · ${r.memo}` : ""}
+                        </small>
+                      </div>
+                      <span className={`rz-g ${r.gainKrw >= 0 ? "up" : "dn"}`}>{signed(r.gainKrw)}</span>
+                      <span className="rz-d">{sellDateOf(r).slice(5)}</span>
+                      <button type="button" className="rz-x" onClick={() => delRealized(r)} aria-label={`${r.ticker} ${sellDateOf(r)} 기록 삭제`}>✕</button>
+                    </div>
+                  ))}
+                </div>
+                <div className="rz-sum" data-testid="rz-sum">
+                  <div className="rz-srow"><span>실현 누계(손익통산) · {ys.items.length}건</span><b className={ys.net >= 0 ? "up" : "dn"}>{signed(ys.net)}</b></div>
+                  <div className="rz-srow"><span>연 250만 공제</span><b>사용 {won(ys.used)} · 남은 {won(ys.remain)}</b></div>
+                </div>
+              </>
+            ) : <div className="rz-empty" data-testid="rz-empty">{yr}년 실현 매도 기록이 없습니다. 브로커 매도내역을 기록하면 <b>연 250만 공제 사용액</b>과 <b>그 해 양도세</b>를 추적합니다.</div>}
+            <div className="rz-store" data-testid="rz-store">이 기기에 저장됩니다. 다른 기기에는 다음 동기화 때 반영됩니다.</div>
+
+            <div className="op-h" style={{ marginTop: 16 }}>🧮 예상 양도세 <span className="sub">두 금액은 서로 더하지 않습니다</span></div>
+            <div className="rz-two" data-testid="rz-two">
+              <div className="rz-srow"><span>확정 실현 기준({yr})</span><b>{ys ? `${won(ys.tax)}원` : "기록 없음"}</b></div>
+              <div className="rz-srow"><span>미실현 전량매도 기준(참고)</span><b>{tax ? `${won(tax.tax_all)}원` : "확인 못 함"}</b></div>
+            </div>
+            <div className="rz-note">확정 실현 = (실현 누계 − 기본공제 250만) × 22% · 입력한 기록만 계산합니다. 절세 매도 후 다시 사면 취득원가가 올라, 이미 실현한 이익만큼 미실현 손익이 낮게 보입니다.</div>
 
             {/* (2) 미실현 — 지금 전량 매도 시(확정 계산) */}
             {tax && (
@@ -1923,8 +1990,21 @@ export default function EtfDashboard() {
         /* [#1] 올해 실현 양도차익 추적 */
         .rz-add { float: right; border: 1px solid var(--color-primary); background: var(--color-card); color: var(--color-primary); border-radius: var(--radius-sm); padding: 4px 10px; font-size: var(--fs-1); font-weight: 700; cursor: pointer; font-family: var(--font-sans); }
         .rz-form { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
-        .rz-in { flex: 1 1 100%; border: 1px solid var(--color-line); border-radius: var(--radius-sm); padding: 8px 10px; font-size: var(--fs-3); font-family: var(--font-sans); background: var(--color-card); color: var(--color-ink); }
-        .rz-in.num { flex: 1 1 45%; }
+        .rz-years { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+        .rz-y { border: 1px solid var(--color-line); background: var(--color-card); color: var(--color-ink-2); border-radius: 999px; padding: 6px 12px; font-size: var(--fs-2); font-weight: 700; cursor: pointer; font-family: var(--font-sans); }
+        .rz-y.on { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); }
+        .rz-y.add { border-style: dashed; }
+        .rz-ynew { display: flex; gap: 6px; } .rz-ynew .rz-in { flex: 0 0 96px; width: 96px; padding: 5px 8px; }
+        .rz-lab { flex: 1 1 40%; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-1); color: var(--color-ink-3); font-weight: 600; }
+        .rz-lab.wide { flex-basis: 100%; } .rz-lab .rz-in { flex: none; width: 100%; }
+        .rz-pre { flex: 1 1 100%; font-size: var(--fs-2); color: var(--color-ink-2); } .rz-pre b { color: var(--color-ink); }
+        .rz-msg { margin: 0 0 10px; font-size: var(--fs-2); color: var(--color-danger); background: var(--color-danger-soft); border-radius: var(--radius-sm); padding: 8px 10px; line-height: 1.5; word-break: keep-all; }
+        .rz-store, .rz-note { margin-top: 8px; font-size: var(--fs-1); color: var(--color-ink-3); line-height: 1.55; word-break: keep-all; }
+        .rz-two { display: flex; flex-direction: column; gap: 6px; }
+        .rz-t small { display: block; margin-top: 2px; font-size: var(--fs-1); font-weight: 500; color: var(--color-ink-3); font-family: var(--font-sans); line-height: 1.45; overflow-wrap: anywhere; }
+        .sc-tax { display: flex; flex-direction: column; } .sc-tax em { font-style: normal; font-size: var(--fs-1); color: var(--color-ink-3); font-weight: 600; } .sc-tax b { font-size: var(--fs-4); }
+        .sc-link { align-self: flex-start; border: none; background: none; padding: 4px 0; color: var(--color-primary); font-size: var(--fs-1); font-weight: 700; cursor: pointer; font-family: var(--font-sans); }
+        .rz-in { box-sizing: border-box; min-width: 0; flex: 1 1 100%; border: 1px solid var(--color-line); border-radius: var(--radius-sm); padding: 8px 10px; font-size: var(--fs-3); font-family: var(--font-sans); background: var(--color-card); color: var(--color-ink); }
         .rz-save { flex: 1 1 100%; border: none; background: var(--color-primary); color: var(--color-on-primary); border-radius: var(--radius-sm); padding: 9px 0; font-size: var(--fs-3); font-weight: 800; cursor: pointer; font-family: var(--font-sans); }
         .rz-list { display: flex; flex-direction: column; margin-bottom: 4px; }
         .rz-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--color-line); font-size: var(--fs-3); }
@@ -1937,7 +2017,6 @@ export default function EtfDashboard() {
         .rz-srow { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--fs-3); color: var(--color-ink-2); }
         .rz-srow b { font-family: ui-monospace, monospace; font-weight: 800; color: var(--color-ink); }
         .rz-srow b.up { color: var(--color-success); } .rz-srow b.dn { color: var(--color-danger); } .rz-srow b.neg { color: var(--color-danger); }
-        .rz-srow.big { font-size: var(--fs-4); font-weight: 800; } .rz-srow.big span { font-weight: 800; color: var(--color-ink); }
         .tax-line b { font-size: var(--fs-6); }
         .tax-hint { font-size: var(--fs-2); color: var(--color-ink-2); margin-top: 8px; line-height: 1.6; background: var(--color-card-soft); border-radius: var(--radius-md); padding: 12px 14px; }
         .tax-hint.sub { background: var(--color-success-soft); color: var(--color-success-ink); font-weight: 600; }
