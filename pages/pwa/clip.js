@@ -53,7 +53,8 @@ export default function ClipPage() {
       const bd = (L && L.breakdown) || {};
       const residenceUk = bd.residence_uk != null ? Number(bd.residence_uk) : null;
       const hasResidence = residenceUk != null && residenceUk > 0.005;
-      const headUk = hasResidence ? (bd.operating_uk != null ? Number(bd.operating_uk) : (L && L.total_uk)) : (L && L.total_uk != null ? Number(L.total_uk) : null);
+      // [S66/자산] 화면의 큰 숫자와 같은 원장 필드(연금·실거주 제외, 12-05 결정) — operating_uk 는 연금이 들어 있어 같은 '운용자산'이 다르게 들렸다.
+      const headUk = bd.operating_ex_pension_uk != null ? Number(bd.operating_ex_pension_uk) : (!hasResidence && L && L.total_uk != null ? Number(L.total_uk) : null);
       const dd = new Date();
       const summary = briefingScript({ dateLabel: `${dd.getMonth() + 1}월 ${dd.getDate()}일`, headUk, hasResidence, deltaUk: null, todoCount: 0, positionCount: 0 });
 
