@@ -326,9 +326,18 @@ export function ReForm({ onSaved, initial = null, nameOptions = [], getAreaOptio
     if (!v.ok) { setMsg(v.error); return; }
     if (v.warn && typeof window !== "undefined" && !window.confirm(v.warn)) { setMsg(v.warn); return; }
     const obj = { name: nm, pyeong, dongfloor, buyUk, buyMonth };
+    let before = null, extraUk = 0;
+    try { before = JSON.parse(localStorage.getItem("onehub_re_my_property") || "null"); } catch {}
+    try { const ps = JSON.parse(localStorage.getItem("onehub_re_properties") || "[]"); if (Array.isArray(ps)) extraUk = ps.reduce((s, p) => s + (Number(p?.valueUk) || 0), 0); } catch {}
     try { localStorage.setItem("onehub_re_my_property", JSON.stringify(obj)); localStorage.setItem("onehub_re_my", nm); } catch {}
     const uk = Number(buyUk) || 0;
-    const onb = readOnb(); if (uk > 0) onb.realestate_uk = uk; writeOnb(onb);
+    // [S64/자산] 부동산 금액 = 내 단지 + 추가 부동산. 같은 집의 동·층 등만 고칠 때는 이미 적힌 평가액을 매수가로 덮지 않는다.
+    //   적힌 값이 예전 매수가 그대로일 때(시세를 못 낸 집)만 새 매수가를 반영한다. 시세 반영은 부동산 화면이 한다.
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const onb = readOnb(), saved = Number(onb.realestate_uk) || 0;
+    const sameHome = before?.name === nm && String(before?.pyeong ?? "") === String(pyeong ?? "");
+    const isEvaluated = saved > 0 && Math.abs(saved - r2((Number(before?.buyUk) || 0) + extraUk)) > 0.005;
+    if (uk > 0 && !(sameHome && isEvaluated)) { onb.realestate_uk = r2(uk + extraUk); writeOnb(onb); }
     broadcast();
     setMsg("");
     if (onSaved) onSaved("realestate", obj);
