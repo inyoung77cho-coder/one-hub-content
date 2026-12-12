@@ -27,7 +27,7 @@ import { briefingScript } from "../../lib/briefingScript"; // [S24-9] 오늘 브
 import BriefingSpeak from "../../components/BriefingSpeak"; // [S24-9] 한국어 읽어주기
 import { deriveUrgency, deriveStance } from "../../components/shared/KisHoldingsCard"; // [S20-3] 조치 판정 규칙 재사용(복제 금지)
 import { computeAiFreshness } from "../../lib/aiFreshness"; // [S20-3] AI 갱신 상태(AI 탭과 공유)
-import { recordSnapshot as recordAssetSnapshot, getDelta as getAssetDelta, getHistory as getAssetHistory, getAssetSeries } from "../../lib/assetHistory"; // [S20-3/S23 T-4/S24-1] 총자산 전일 대비·곡선(단위 일관)
+import { recordSnapshot as recordAssetSnapshot, getDelta as getAssetDelta, getHistory as getAssetHistory, getAssetSeries, getResidenceChange, residenceChangeText, RESIDENCE_ASOF_TEXT } from "../../lib/assetHistory"; // [S20-3/S23 T-4/S24-1] 총자산 전일 대비·곡선(단위 일관)
 import Sparkline from "../../components/shared/Sparkline"; // [S23 T-4] 총자산 스파크라인(종합자산과 공용)
 import { getSnapshots as getDuelSnapshots } from "../../lib/portfolioDuel"; // [S20-3] 대결 결과 배너 판정용
 import { getTodayDecision, getLedger as getVerdictLedger } from "../../lib/verdictLedger"; // [S23 T-1/T-5] 판단 기록·재등장 판정
@@ -384,6 +384,7 @@ export default function TodayPage({ announcements = [] }) {
   // [S24-1] 전일 대비 — 운용 델타 우선, 없으면(구 스냅샷) 총자산 델타로 폴백하되 라벨에 기준을 밝힌다.
   const headDelta = hasResidence ? (assetDelta?.operatingExPension ?? assetDelta?.total ?? null) : (assetDelta?.total ?? null); // [A2/자산 12-05] 머리 숫자와 같은 기준
   const headDeltaBasis = (hasResidence && assetDelta?.operatingExPension == null && headDelta != null) ? " · 총자산 기준" : "";
+  const residenceChg = hasResidence ? residenceChangeText(getResidenceChange(trader)) : null; // [S63/자산] 실거주 급변 설명(값·델타 불변)
   const realtyDelta = assetDelta?.residence ?? assetDelta?.realty ?? null; // 부동산(실거주) 시세 갱신 — 별도 줄
   // ── 행2: 오늘 조치할 종목 — 목표가 도달/손절 근접만(deriveUrgency rank<=2), 최대 3개
   const actionStocks = positions
@@ -764,12 +765,14 @@ export default function TodayPage({ announcements = [] }) {
           {hasResidence && (
             <div className="tds-subtotals">
               <span>총자산 {totalUk != null ? totalUk.toFixed(2) : "-"}억</span>
-              <span>🔑 실거주 {residenceUk.toFixed(2)}억 · 못 파는 자산</span>
+              <span>🔑 실거주 {residenceUk.toFixed(2)}억 · 못 파는 자산 · {RESIDENCE_ASOF_TEXT}</span>
+              {/* [S63/자산] 실거주 값은 직접 입력·실거래 대표가·매수가 중 하나라 '실거래 반영'이라고 단정하지 않는다. */}
               {realtyDelta != null && Math.abs(realtyDelta) > 0.004 && (
-                <span className="tds-realty-upd">실거래 반영 · 부동산 {realtyDelta >= 0 ? "+" : "−"}{Math.abs(realtyDelta).toFixed(2)}억</span>
+                <span className="tds-realty-upd">부동산 평가 변동 {realtyDelta >= 0 ? "+" : "−"}{Math.abs(realtyDelta).toFixed(2)}억</span>
               )}
             </div>
           )}
+          {residenceChg && <div className="tds-note" data-testid="residence-chg">{residenceChg}</div>}
 
           {/* 행2 — 오늘 조치할 종목(목표가 도달/손절 근접) */}
           <div className="tds-row tds-act">
@@ -1423,6 +1426,7 @@ export default function TodayPage({ announcements = [] }) {
         .tds-dnew { font-size: var(--fs-1); color: var(--color-ink-3); }
         .tds-fresh { margin-left: auto; font-size: var(--fs-1); }
         .tds-subtotals { display: flex; gap: 12px; flex-wrap: wrap; margin: 2px 0 2px; font-size: var(--fs-2); color: var(--color-ink-3); }
+        .tds-note { font-size: var(--fs-1); line-height: 1.5; color: var(--color-ink-2); background: var(--color-card-soft); border-radius: var(--radius-sm); padding: 7px 10px; margin: 6px 0; word-break: keep-all; }
         .tds-subtotals .tds-realty-upd { color: var(--color-ink-2); font-weight: 600; }
         .tds-spark { margin-left: 6px; }
         /* [S24-6] view0 카드 위계 — flex order 로 재배치, 판단만 승격·나머지 약화 */
