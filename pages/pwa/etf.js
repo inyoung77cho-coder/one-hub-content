@@ -24,6 +24,7 @@ import EtfAllocationPie from "../../components/EtfAllocationPie";
 import { recommendEtfs } from "../../lib/etfRecommend";
 import { acctTaxNote, TAX_DISCLAIMER, pensionCreditLimit, pensionCreditProgress, pensionCreditLimitCombined, acctRule } from "../../lib/taxRules";
 import { readRealized, updateRealized, buildItem, calcGain, yearSummary, yearOptions, yearOf, sellDateOf } from "../../lib/realizedPnl"; // [S62/자산] 연도별 확정 실현손익
+import SyncStatus from "../../components/SyncStatus"; // [S62/자산] 동기화 실패 안내(실현 기록 카드)
 import Term from "../../components/Term";
 import REBAL_PRESETS from "../../data/rebalance_presets.json";
 
@@ -249,7 +250,9 @@ export default function EtfDashboard() {
   const applyRealized = (fn) => {
     const next = updateRealized(fn);
     if (!next) { setRzMsg("저장하지 못했습니다. 기록은 바뀌지 않았습니다."); return false; }
-    setRealized(next); setRzMsg(""); return true;
+    setRealized(next); setRzMsg("");
+    try { window.dispatchEvent(new Event("onehub-assets-change")); } catch (e) {} // 저장·삭제 직후 서버 동기화(syncManager 가 듣는다)
+    return true;
   };
   const addRealized = () => {
     const { item, error } = buildItem(rzForm, { today: kstToday(), id: Date.now() });
@@ -1510,7 +1513,8 @@ export default function EtfDashboard() {
                 </div>
               </>
             ) : <div className="rz-empty" data-testid="rz-empty">{yr}년 실현 매도 기록이 없습니다. 브로커 매도내역을 기록하면 <b>연 250만 공제 사용액</b>과 <b>그 해 양도세</b>를 추적합니다.</div>}
-            <div className="rz-store" data-testid="rz-store">이 기기에 저장됩니다. 다른 기기에는 다음 동기화 때 반영됩니다.</div>
+            <div className="rz-store" data-testid="rz-store">저장하면 이 기기에 남고, 이어서 서버와 동기화합니다.</div>
+            <SyncStatus />
 
             <div className="op-h" style={{ marginTop: 16 }}>🧮 예상 양도세 <span className="sub">두 금액은 서로 더하지 않습니다</span></div>
             <div className="rz-two" data-testid="rz-two">
