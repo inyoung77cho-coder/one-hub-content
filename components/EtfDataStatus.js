@@ -43,6 +43,44 @@ function agoDate(ymd) {
   return `${d}일 전`;
 }
 
+// [S60/자산] 서버 수집 지연 — 기준일 다음 날부터 서버 조회일까지의 평일 수(날짜는 엔진 기록과 같은 UTC).
+//   해외 수집은 토 15:30 → 화 06:30 KST 가 원래 비어 있다. 그 공백은 1영업일로 세어지므로 지연이 아니다.
+//   ★기준은 '지금'이 아니라 응답의 server_time 이다 — 서비스워커가 준 옛 응답을 '지연'으로 오판하지 않기 위해서.
+const STALE_BIZ_DAYS = 2;
+const utcDay = (v) => {
+  const m = String(v || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : null;
+};
+function bizDaysLate(from, to) {
+  const a = utcDay(from), b = utcDay(to);
+  if (a == null || b == null) return null;
+  let n = 0;
+  for (let d = a + 86400000; d <= b && n < 99; d += 86400000) { const w = new Date(d).getUTCDay(); if (w !== 0 && w !== 6) n++; }
+  return n;
+}
+function staleItems(st) {
+  const run = (name) => { const c = (st?.collectors || []).find((x) => x.collector === name); return c && c.status !== "FAIL" ? c.run_at : null; };
+  return [["ETF 시세", st?.nav_date], ["해외 시세", run("daily_price")], ["국내 시세", run("domestic_price")]]
+    .map(([name, base]) => ({ name, base: String(base || "").slice(0, 10), days: bizDaysLate(base, st?.server_time) }))
+    .filter((x) => x.days != null && x.days >= STALE_BIZ_DAYS);
+}
+
+// [S60/자산] 환율 수집은 하나인데 엔진이 성공은 manual_fx, 실패는 fx 라는 이름으로 남긴다(kis_collector.collect_fx).
+//   두 기록을 한 줄로 합치고 마지막 기록을 따른다 — 마지막이 실패면 실패로 보이고 마지막 성공 시각을 함께 적는다.
+function mergeFx(list) {
+  const ok = list.find((c) => c.collector === "manual_fx"), bad = list.find((c) => c.collector === "fx");
+  const rest = list.filter((c) => c.collector !== "fx" && c.collector !== "sample_holdings");
+  if (!bad || (ok && String(ok.run_at) >= String(bad.run_at))) return rest;
+  const row = { ...bad, collector: "manual_fx", lastOk: ok?.run_at || null };
+  return ok ? rest.map((c) => (c === ok ? row : c)) : [...rest, row];
+}
+
+// 응답이 만들어진 지 몇 분 됐나 — 모르면 null.
+function ageMinutes(serverTime) {
+  const m = String(serverTime || "").match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/);
+  return m ? (Date.now() - new Date(`${m[1]}T${m[2]}:00Z`).getTime()) / 60000 : null;
+}
+
 export default function EtfDataStatus() {
   const [st, setSt] = useState(null);
   const [err, setErr] = useState(false);
@@ -51,18 +89,24 @@ export default function EtfDataStatus() {
     cachedJson("/api/fx/usdkrw").then((d) => { if (d?.ok) setFx(d); }).catch(() => {});
   }, []);
   useEffect(() => {
-    let alive = true;
-    fetch("/api/pwa/etf/status")
+    let alive = true, timer = null;
+    const load = (again) => fetch("/api/pwa/etf/status")
       .then((r) => r.json())
-      .then((d) => { if (alive) { if (d && d.collectors) setSt(d); else setErr(true); } })
-      .catch(() => { if (alive) setErr(true); });
-    return () => { alive = false; };
+      .then((d) => {
+        if (!alive) return;
+        if (!d || !d.collectors) { if (!again) setErr(true); return; }
+        setSt(d);
+        // [S60/자산] 서비스워커는 지난 방문 때의 응답을 먼저 준다. 10분 넘은 응답이면 뒤에서 갱신된 것을 한 번 더 읽는다.
+        if (!again && ageMinutes(d.server_time) > 10) timer = setTimeout(() => load(true), 2500);
+      })
+      .catch(() => { if (alive && !again) setErr(true); });
+    load(false);
+    return () => { alive = false; clearTimeout(timer); };
   }, []);
 
   if (err) return null;
-  // [2026-09-27] 'fx'(자동 환율 수집기)는 서버 아웃바운드 DNS 차단으로 복구 불가 + manual_fx 로 대체됨(중복).
-  //   깨진 중복 항목이 '실패'로 보여 혼란을 주므로 목록에서 제외한다. 실제 환율은 manual_fx 가 최신 유지.
-  const cols = (st?.collectors || []).filter((c) => c.collector !== "sample_holdings" && c.collector !== "fx");
+  const cols = mergeFx(st?.collectors || []);
+  const stale = staleItems(st);
 
   return (
     <section className="eds">
@@ -71,6 +115,11 @@ export default function EtfDataStatus() {
         <div className="eds-load">불러오는 중…</div>
       ) : (
         <>
+          {stale.length > 0 && (
+            <div className="eds-stale" role="status">⏱ 시세 지연 {Math.max(...stale.map((x) => x.days))}영업일
+              <span>{stale.map((x) => `${x.name} ${x.base.slice(5)} 이후 서버 수집 없음`).join(" · ")}</span>
+            </div>
+          )}
           <div className="eds-top">
             <div className="eds-chip"><span>ETF 시세</span><b>{st.nav_date || "-"}</b><em>{ago(st.nav_date + " 00:00:00")}</em></div>
             <div className="eds-chip"><span>환율</span><b>{fx?.date || "-"}</b><em>{fx?.date ? agoDate(fx.date) : "확인 중"}</em></div>
@@ -82,7 +131,7 @@ export default function EtfDataStatus() {
                 <span className="eds-dot" />
                 <span className="eds-nm">{COLLECTOR_KO[c.collector] || c.collector}</span>
                 <span className="eds-when" title={c.run_at ? `${String(c.run_at).slice(0, 16)} UTC` : undefined}>{kstStamp(c.run_at)} <em>{ago(c.run_at)}</em></span>
-                <span className="eds-st">{c.status === "OK" ? `✓ ${c.rows || 0}건` : "⚠ 실패"}</span>
+                <span className="eds-st">{c.status === "OK" ? `✓ ${c.rows || 0}건` : "⚠ 실패"}{c.lastOk ? <em className="eds-last"> 마지막 성공 {kstStamp(c.lastOk)}</em> : null}</span>
               </div>
             ))}
           </div>
@@ -114,6 +163,9 @@ export default function EtfDataStatus() {
         .eds-st { font-weight: 800; font-size: 0.7rem; }
         .eds-row.ok .eds-st { color: var(--color-success); }
         .eds-row.fail .eds-st { color: var(--color-danger); }
+        .eds-last { font-style: normal; font-weight: 600; font-size: 0.64rem; color: var(--color-ink-3); }
+        .eds-stale { margin-top: 10px; font-size: 0.76rem; font-weight: 800; color: var(--color-warning-ink); background: var(--color-warning-soft); border-radius: 9px; padding: 8px 10px; line-height: 1.5; word-break: keep-all; }
+        .eds-stale span { display: block; font-size: 0.68rem; font-weight: 600; }
         .eds-warn { margin-top: 10px; font-size: 0.72rem; color: var(--color-danger); background: var(--color-danger-soft); border-radius: 9px; padding: 8px 10px; line-height: 1.5; word-break: keep-all; }
         .eds-note { margin-top: 10px; font-size: 0.64rem; color: var(--color-ink-3); line-height: 1.5; word-break: keep-all; }
       `}</style>
