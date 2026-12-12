@@ -8,7 +8,7 @@ import Sparkline from "../../components/shared/Sparkline"; // [S23 T-4] 총자�
 import useSwipeTabs from "../../components/shared/useSwipeTabs"; // [S25-4] 자산군 요약 카드 스와이프(페이지 이동 아님)
 import { getTrader, useTrader } from "../../lib/trader";
 import { getLedger } from "../../lib/ledger";
-import { recordSnapshot, getDelta, getHistory, getAssetSeries } from "../../lib/assetHistory";
+import { recordSnapshot, getDelta, getHistory, getAssetSeries, getResidenceChange, residenceChangeText, RESIDENCE_ASOF_TEXT } from "../../lib/assetHistory";
 import AvgPriceWarningCard from "../../components/shared/AvgPriceWarningCard"; // [S22-1] 이상 평단 확인 카드(주식·ETF 공용)
 import { getTargetClass, setTargetClass, computeClassDrift, topDriftMessage, CLASS_PRESETS } from "../../lib/targetClass"; // [S22-4] 자산군 목표 배분
 import { pickInsight } from "../../lib/crossInsight"; // [S22-10] 자산군 교차 인사이트(하나만)
@@ -398,9 +398,12 @@ function AssetsMapPage() {
             <div className="as-subtotals" style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "2px 0 4px", fontSize: "0.74rem", color: "var(--color-ink-3)" }}>
               <span>총자산 <b style={{ color: "var(--color-ink-2)", fontVariantNumeric: "tabular-nums" }}>{uk(total)}</b></span>
               {penVal > 0 && <span>🏦 연금 {uk(penVal)} · 별도</span>}
-              {hasResidence && <span>🔑 실거주 {uk(residenceUk)} · <span style={{ color: "var(--color-ink-3)" }}>못 파는 자산</span></span>}
+              {hasResidence && <span>🔑 실거주 {uk(residenceUk)} · <span style={{ color: "var(--color-ink-3)" }}>못 파는 자산 · {RESIDENCE_ASOF_TEXT}</span></span>}
             </div>
           )}
+          {/* [S63/자산] 실거주 급변 설명 — 오늘 화면과 같은 문구(lib/assetHistory). 값·델타는 건드리지 않는다. */}
+          {(() => { const t = hasResidence ? residenceChangeText(getResidenceChange(trader)) : null;
+            return t ? <div data-testid="residence-chg" style={{ margin: "4px 0 6px", padding: "7px 10px", borderRadius: "var(--radius-sm)", background: "var(--color-card-soft)", color: "var(--color-ink-2)", fontSize: "var(--fs-1)", lineHeight: 1.5, wordBreak: "keep-all" }}>{t}</div> : null; })()}
           {/* [A2/자산] 부채·순자산 — 홈과 같은 원장 필드(breakdown.debt_uk·net_uk)를 읽기만 한다(여기서 빼지 않는다).
               부채 미입력·0 이면 숨긴다(홈 showNet 과 같은 규칙). */}
           {showNet && (
