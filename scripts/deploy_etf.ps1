@@ -95,16 +95,12 @@ foreach ($n in $names) {
 }
 Write-Host "OK   덮어쓰기 차단 통과"
 
-# ── 게이트 3b: 재시작 전 PUT 탐침(읽기 전용) — 405(미배포)여야 한다 ──
-#   400 = 이미 PUT 이 떠 있다(배포됨) · 그 외 = 모르는 상태 → 둘 다 멈추고 보고.
+# ── 게이트 3b: 재시작 전 PUT 탐침(읽기 전용) — 400(PUT 배포됨)이어야 한다 ──
+#   [S60/자산] B1 첫 배포 때는 405(미배포)가 정상이었다. PUT 이 운영에 올라간 뒤로는 400 이 정상이다. 그 외 = 모르는 상태 → 멈춤.
 $pre = (Invoke-Remote $PROBE | Select-Object -Last 1)   # base64 로 보낸다 — PS 5.1 이 ssh 인자의 큰따옴표를 지운다
 if ($pre) { $pre = $pre.Trim() }
-if ($pre -ne "405") {
-  if ($pre -eq "400") { Write-Host "[중단] 재시작 전 PUT = 400 — 이미 배포된 상태입니다(작업지시서 §2: §3 건너뛰고 §4)" }
-  else { Write-Host "[중단] 재시작 전 PUT = $pre — 예상 405 가 아닙니다(모르는 상태). 멈추고 보고하십시오." }
-  exit 1
-}
-Write-Host "OK   재시작 전 PUT 탐침 405(미배포)"
+if ($pre -ne "400") { Write-Host "[중단] 재시작 전 PUT = $pre — 예상 400 이 아닙니다(모르는 상태). 멈추고 보고하십시오."; exit 1 }
+Write-Host "OK   재시작 전 PUT 탐침 400(정상)"
 
 if ($DryRun) {
   Write-Host ""; Write-Host "[DryRun] 여기서 멈춥니다. 서버에 보낼 스크립트:"
