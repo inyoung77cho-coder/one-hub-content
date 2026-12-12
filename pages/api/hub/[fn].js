@@ -11,6 +11,7 @@ const ENDPOINTS = {
   snapshot: { method: "GET", path: () => "/api/v2/snapshot" },
   trend: { method: "GET", path: () => "/api/v2/trend", query: ["metric", "from"] },
   timeline: { method: "GET", path: () => "/api/v2/timeline", query: ["pillar"] },
+  metrics: { method: "POST", path: () => "/internal/metrics" }, // [M1-5] 하루 한 줄 스냅샷
   notes: { method: "POST", path: () => "/api/v2/notes" },
   // 확정·거절은 웹 세션에서만 한다. id 는 숫자만 — 경로에 다른 문자가 섞이지 않게.
   "activity-confirm": { method: "POST", path: (q) => (/^\d{1,12}$/.test(String(q.id || "")) ? `/api/v2/activity/${q.id}/confirm` : null) },
