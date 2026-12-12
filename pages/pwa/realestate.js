@@ -46,6 +46,7 @@ export default function RealEstateDashboard() {
   const [myProp, setMyProp] = useState(null); // [S5] 내 단지 상세(위저드 등록: 평형·동층·매수가·시점)
   const [wizOpen, setWizOpen] = useState(false); // [S5] 등록 위저드 열림
   const [wiz, setWiz] = useState({ name: "", pyeong: "", dongfloor: "", buyUk: "", buyMonth: "" });
+  const [areaLoad, setAreaLoad] = useState({}); // [S64/자산] 단지→"ok"|"fail"(없으면 조회 중) — dbAreas 의 null 은 조회 중·실패·거래 없음을 구분하지 못한다
   const [dbAreas, setDbAreas] = useState({}); // [S5+] 단지→평형(전용면적) 백엔드 로딩(complex-areas)
   const [dongMap, setDongMap] = useState({}); // [S5+] 단지→법정동 백엔드 로딩(complex-dongs)
   // [#1 다수 부동산] 대표 단지 외 추가 보유 부동산 목록. 각 {id,name,valueUk(평가금액),memo}
@@ -186,9 +187,10 @@ export default function RealEstateDashboard() {
             date: a.last_trade_date ?? a.최종거래일 ?? a.거래일 ?? a.계약일 ?? a.last_trade_ymd ?? null,
           })).filter((a) => a.m2 > 0) : null;
           setDbAreas((m) => ({ ...m, [nm]: areas && areas.length ? areas : null }));
+          setAreaLoad((m) => ({ ...m, [nm]: areas ? "ok" : "fail" }));
           if (d?.법정동) setDongMap((m) => (m[nm] ? m : { ...m, [nm]: d.법정동 }));
         })
-        .catch(() => setDbAreas((m) => ({ ...m, [nm]: null })));
+        .catch(() => { setDbAreas((m) => ({ ...m, [nm]: null })); setAreaLoad((m) => ({ ...m, [nm]: "fail" })); });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizOpen, wiz.name, myProp?.name, analyzeReId]);
@@ -268,10 +270,16 @@ export default function RealEstateDashboard() {
   //   주식·ETF와 동일하게 '평가금액' 기준으로 통일. 대표 평형 시세가 잠금이면(희소평형) 매수가로 보수적 대체.
   const repEvalUk = (() => { const p = myPyeongPrice(); return p.uk != null ? p.uk : (Number(myProp?.buyUk) || 0); })();
   const reTotalEvalUk = Math.round((repEvalUk + reProps.reduce((s, p) => s + (Number(p.valueUk) || 0), 0)) * 100) / 100;
+  // [S64/자산] 시세를 확인한 뒤에만 총자산에 적는다. 조회 중·실패일 때 매수가로 덮으면 총자산이 이유 없이 움직인다
+  //   (실측: 시세 서버 오류 시 28.8억 → 매수가 26.5억으로 바뀐 채 남음). 그동안은 마지막으로 적은 값을 유지한다.
+  //   '거래 3건 미만이면 매수가로 대체' 규칙은 조회가 끝난 뒤 그대로 적용된다.
+  const areaState = myProp?.name ? areaLoad[myProp.name] : "ok";
+  const evalReady = !myProp?.name || userAvm != null || areaState === "ok";
   // [2026-08-22] 보유/관심 부동산 예측 — weekly_report.py의 전파(대장-후행) 예측을 단지명으로 조회.
   //   ★대장(시범삼성) 인근 13개 단지에서만 검증된 모델이라, 해당 안 되면 조용히 null(추측성 예측 금지).
   const findForecast = (name) => (weekly?.ai_all || []).find((a) => a.단지명 === name) || null;
   useEffect(() => {
+    if (!evalReady) return;
     try {
       const onb = JSON.parse(localStorage.getItem("onehub_onboard_assets") || "{}") || {};
       if (reTotalEvalUk > 0 && onb.realestate_uk !== reTotalEvalUk) {
@@ -280,7 +288,7 @@ export default function RealEstateDashboard() {
         window.dispatchEvent(new Event("onehub-assets-change"));
       }
     } catch (e) {}
-  }, [reTotalEvalUk]);
+  }, [reTotalEvalUk, evalReady]);
   // 법정동: 백엔드(complex-dongs) 우선 → 랭킹 필드 → 브리핑 지역
   const dongOf = (name) => {
     if (dongMap[name]) return dongMap[name];
@@ -620,7 +628,7 @@ export default function RealEstateDashboard() {
           </div>
           <div className="rp-row rep">
             <span className="rp-name">⭐ {myProp.name} <span className="rp-tag">대표</span></span>
-            <span className="rp-val">{uk(repEvalUk)}<em>{myPyeongPrice().uk != null ? "평가" : "매수가"}</em></span>
+            <span className="rp-val">{uk(repEvalUk)}<em>{myPyeongPrice().uk != null ? "평가" : evalReady ? "매수가" : areaState === "fail" ? "매수가 · 시세를 받지 못함" : "매수가 · 시세 확인 중"}</em></span>
           </div>
           {(() => {
             const fc = findForecast(myProp.name);
@@ -713,6 +721,7 @@ export default function RealEstateDashboard() {
             </div>
           )}
           <div className="rp-total"><span>부동산 합계 <em>평가금액</em></span><b>{uk(reTotalEvalUk)}</b></div>
+          {!evalReady && areaState === "fail" && <div className="rp-stale">시세를 받지 못해 위 합계는 매수가 기준입니다. 총자산에는 마지막으로 확인한 값을 그대로 둡니다.</div>}
           {(() => {
             const dep = reProps.reduce((s, p) => s + (Number(p.deposit) || 0), 0);
             const mon = reProps.reduce((s, p) => s + (Number(p.monthly) || 0), 0);
@@ -915,6 +924,7 @@ export default function RealEstateDashboard() {
         .mp-trust-primary { border: none; background: var(--color-primary); color: var(--color-on-primary); border-radius: var(--radius-sm); padding: 8px 15px; font-size: var(--fs-2); font-weight: 800; cursor: pointer; font-family: var(--font-sans); }
         .mp-trust-second { border: 1px solid var(--color-line); background: var(--color-card); color: var(--color-ink-2); border-radius: var(--radius-sm); padding: 8px 15px; font-size: var(--fs-2); font-weight: 700; cursor: pointer; font-family: var(--font-sans); }
         /* [AI-3] 내 시세 직접입력 인라인 */
+        .rp-stale { margin-top: 6px; font-size: var(--fs-1); line-height: 1.5; color: var(--color-warning-ink); background: var(--color-warning-soft); border-radius: var(--radius-sm); padding: 7px 10px; word-break: keep-all; }
         .mp-avm-edit { display: flex; align-items: center; gap: 7px; margin-top: 10px; flex-wrap: wrap; background: var(--color-card-soft); border-radius: var(--radius-sm); padding: 9px 11px; }
         .mp-avm-lbl { font-size: var(--fs-1); font-weight: 700; color: var(--color-ink-2); }
         .mp-avm-in { flex: 1; min-width: 90px; border: 1px solid var(--color-line); border-radius: var(--radius-sm); padding: 7px 10px; font-size: var(--fs-4); font-family: var(--font-sans); background: var(--color-card); color: var(--color-ink); }
