@@ -6,6 +6,7 @@ import { useRouter } from "next/router";
 import { useState, useEffect } from "react";
 import dynamic from "next/dynamic";
 import { assetsTabHref } from "../lib/homeScreen"; // [B2/자산 12-04] '자산' 탭 = 항상 자산 지도(simple → /pwa/assets?full=1). 첫 화면 설정은 앱 시작에만 적용
+import { useHubV2 } from "../lib/hubV2"; // [M1-4/허브] 4탭 미리보기
 // [S29-2] 빠른입력 시트는 FAB 을 누르는 순간에만 필요 → 동적 로드(초기 번들에서 제외).
 const QuickAddSheet = dynamic(() => import("./shared/QuickAddSheet"), { ssr: false });
 
@@ -15,6 +16,14 @@ const TABS = [
   ["story", "💬", "이야기", "/pwa/story"],
   ["english", "🎧", "듣는 경제", "/pwa/english"],
   ["ai", "🛡️", "AI", "/pwa?tab=report"],
+];
+
+// [M1-4/허브] HUB_V2 켜짐일 때만 쓰는 4탭. 이야기·듣는 경제·대결·운영자는 설정 > 더보기로 옮겨 보인다.
+const TABS_V2 = [
+  ["today", "🎯", "오늘", "/pwa/today"],
+  ["assets", "💼", "자산", "/pwa/assets"],
+  ["create", "🎨", "창작", "/pwa/create"],
+  ["routine", "📖", "루틴", "/pwa/english"],
 ];
 
 // [2026-08-09] Claude 비용 절감 step 3 — BottomNav는 사실상 모든 PWA 탭에서 마운트되므로
@@ -33,6 +42,9 @@ function pingHeartbeat() {
 
 export default function BottomNav({ active }) {
   const router = useRouter();
+  const hubV2 = useHubV2();
+  const tabs = hubV2 ? TABS_V2 : TABS;
+  const current = hubV2 && active === "english" ? "routine" : active;
   const [qaOpen, setQaOpen] = useState(false);
 
   useEffect(() => {
@@ -47,12 +59,12 @@ export default function BottomNav({ active }) {
       <button className="bn-fab" onClick={() => setQaOpen(true)} aria-label="자산 빠른입력" title="자산 빠른입력">＋</button>
       {qaOpen && <QuickAddSheet initialAsset="stock" onClose={() => setQaOpen(false)} />}
       <nav className="bn" aria-label="주요 메뉴">
-        {TABS.map(([key, ic, label, href]) => (
+        {tabs.map(([key, ic, label, href]) => (
           <button
             key={key}
             type="button"
-            className={`bn-t ${active === key ? "on" : ""}`}
-            aria-current={active === key ? "page" : undefined}
+            className={`bn-t ${current === key ? "on" : ""}`}
+            aria-current={current === key ? "page" : undefined}
             onClick={() => router.push(key === "assets" ? assetsTabHref() : href)}
           >
             <span className="bn-ic" aria-hidden="true">{ic}</span>

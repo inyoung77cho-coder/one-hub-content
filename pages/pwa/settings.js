@@ -17,6 +17,7 @@ import ExitScreen from "../../components/ExitScreen";
 import FeedbackButton from "../../components/FeedbackButton";
 import { getHomeScreen, setHomeScreen } from "../../lib/homeScreen"; // [S46 R3] '자산' 첫 화면 선택(기기별·동기화 안 함)
 import { getPrefs as getPersonalizePrefs, setPrefs as setPersonalizePrefs, EXPLAIN_LINE } from "../../lib/personalize"; // [S55] 성향 반영(기기별·동기화 안 함)
+import { useHubV2, setHubV2 } from "../../lib/hubV2"; // [M1-4/허브] 2.0 미리보기(4탭)
 import DebtEditor from "../../components/DebtEditor"; // [W1/자산] 부채 입력(순자산 전용)
 
 function urlBase64ToUint8Array(base64String) {
@@ -80,6 +81,7 @@ export default function Settings() {
   const [pushMsg, setPushMsg] = useState("");
   const [trader, setTrader] = useState("A");
   const [opsView, setOpsView] = useState(false); // 운영자 뷰 표시 여부
+  const hubV2 = useHubV2(); // [M1-4/허브]
   const [editAsset, setEditAsset] = useState(null); // [S3.5] 온보딩 항목별 빠른 편집 시트
   const [traderStat, setTraderStat] = useState({}); // [v11 #18] 트레이더 A/B 엔진 상태 (기존 engine-status 재사용)
   const [ops, setOps] = useState(null);   // [§3-9 #18] /api/ops/traders (매수/차단/에러/채널/자율)
@@ -346,6 +348,28 @@ export default function Settings() {
             <div className="hint">간단히: 운용자산 숫자 하나와 자산군 몇 줄만. 전체: 지금까지의 자산 화면. 이 기기에만 적용됩니다.</div>
             {homeScreen === "simple" && <div className="hint"><Link href="/pwa/home" style={{ color: "var(--color-primary)", fontWeight: 700 }}>간단한 첫 화면 열기 ›</Link></div>}
           </div>
+
+          {/* [M1-4/허브] 2.0 미리보기 — 켠 기기·계정에서만 4탭. 끄면 바로 지금 화면으로 돌아온다. */}
+          <div className="card">
+            <div className="k">ONE·HUB 2.0 미리보기</div>
+            <div className="row">
+              <span className="l">아래 메뉴를 4개로 보기 {hubV2 ? "켜짐" : "꺼짐"}</span>
+              <button className={`sw ${hubV2 ? "on" : ""}`} role="switch" aria-checked={hubV2} aria-label="ONE·HUB 2.0 미리보기"
+                onClick={() => setHubV2(!hubV2)}><span className="knob" /></button>
+            </div>
+            <div className="hint">아래 메뉴가 오늘 · 자산 · 창작 · 루틴으로 바뀝니다. 나머지 화면은 아래 '더보기'에서 엽니다. 이 기기에만 적용됩니다.</div>
+          </div>
+          {hubV2 && (
+            <div className="card">
+              <div className="k">더보기</div>
+              {[["이야기", "/pwa/story"], ["현장경제(듣는 경제)", "/pwa/english"], ["오늘의 대결", "/pwa?tab=report&sec=vs"], ...(isAdmin ? [["운영자", "/pwa/operator"]] : [])].map(([l, href], i) => (
+                <div className="row" key={href} style={i ? { marginTop: 8 } : undefined}>
+                  <span className="l">{l}</span>
+                  <button className="tbtn" onClick={() => router.push(href)}>열기</button>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* [S55] 성향 반영 — 설명 한 줄 + 끌 수 있게(원칙 6). 기기별 취향이라 동기화하지 않는다. */}
           <div className="card">

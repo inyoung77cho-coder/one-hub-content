@@ -32,6 +32,7 @@ const PROTECTED_API_PREFIXES = [
   "/api/feedback",    // NI-6: 피드백 제출(로그인 필수, 신원은 서버 세션에서 기록)
   "/api/english",     // [ENG] 매일 영어 — 개인 학습용이라 로그인 뒤에 둔다(오디오 프록시 포함)
   "/api/weekly/",     // [S32-2] 주간 리포트 다이제스트 — 운영 내부 숫자(운영자 전용, 아래 ADMIN_ONLY_API 도)
+  "/api/hub/",        // [M1-3/허브] 허브 엔진 프록시 — 개인 기록·추세
 ];
 
 // NI-5-c: 운영자(admin) 전용 — 지인(beta)은 접근 불가(서버 강제).

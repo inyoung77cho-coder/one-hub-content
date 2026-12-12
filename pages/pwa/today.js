@@ -49,6 +49,7 @@ import AppHeader from "../../components/AppHeader";
 import SegTabs from "../../components/shared/SegTabs";
 import SyncStatus from "../../components/SyncStatus";
 import BottomNav from "../../components/BottomNav";
+import { useHubV2, SONG_STUDIO_URL } from "../../lib/hubV2"; // [M1-4/허브]
 import DataState from "../../components/DataState";
 import { saveLastGood, loadLastGood, agoLabel } from "../../lib/lastGood"; // [S33-2] 마지막 값 보존(침묵 금지)
 import LastUpdated from "../../components/LastUpdated";
@@ -109,6 +110,7 @@ function parsePositions(dash) {
 export default function TodayPage({ announcements = [] }) {
   const router = useRouter();
   const [trader] = useTrader();
+  const hubV2 = useHubV2(); // [M1-4/허브]
   const [dash, setDash] = useState(null);
   const [allPos, setAllPos] = useState(null); // [S30-1] KIS + 직접입력 통합 보유(비동기 — 로드 전엔 KIS만 폴백)
   const [etfPos, setEtfPos] = useState([]); // [S30-4] ETF 보유(판단 대상) — 당일 급변
@@ -1377,6 +1379,14 @@ export default function TodayPage({ announcements = [] }) {
         )}
 
       </DataState>
+
+      {/* [M1-4/허브] 2.0 미리보기를 켠 경우만 — 한곳노래로 가는 한 줄 */}
+      {hubV2 && (
+        <a href={SONG_STUDIO_URL} target="_blank" rel="noopener noreferrer"
+          style={{ display: "flex", alignItems: "center", minHeight: 44, padding: "0 4px", color: "var(--color-primary)", fontSize: "var(--fs-3)", fontWeight: 700, textDecoration: "none" }}>
+          🎨 한곳노래 창작실 열기 ›
+        </a>
+      )}
 
       {newsDetail && (
         <div className="td-modal-bg" onClick={closeNewsDetail}>
