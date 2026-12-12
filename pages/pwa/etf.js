@@ -57,6 +57,63 @@ const isOverseasHolding = (h) => inferMarket(h?.ticker, h?.market) === "us";
 // ★해외 현지상장 ETF(US_CAPGAIN)는 연금계좌에 법적으로 담을 수 없다 — 추천에서 제외.
 // 소수점 세율이 반올림으로 뭉개지지 않게(9.9%→"10%" 오류 방지) 정수면 그대로, 아니면 1자리.
 const pctFmt = (frac) => { const v = frac * 100; return Number.isInteger(v) ? String(v) : v.toFixed(1); };
+// [S61/자산] 서비스워커는 /api GET 을 '캐시 먼저, 갱신은 뒤에서'로 돌려준다(no-store 헤더도 무시하고 저장).
+//   그래서 저장 직후 재조회가 저장 전 응답을 받았다. 저장이 끝나면 ETF 응답만 캐시에서 비운다
+//   → 이 화면의 재조회도, 다음에 여는 홈도 서버에서 새로 받는다. 비우기에 실패해도 저장 자체는 유효하다.
+async function dropEtfApiCache() {
+  if (typeof window === "undefined" || !("caches" in window)) return;
+  try {
+    const names = (await caches.keys()).filter((k) => k.startsWith("onehub-") && k.includes("-api"));
+    await Promise.all(names.map(async (name) => {
+      const c = await caches.open(name);
+      const reqs = (await c.keys()).filter((q) => new URL(q.url).pathname.startsWith("/api/pwa/etf/"));
+      await Promise.all(reqs.map((q) => c.delete(q)));
+    }));
+  } catch (e) {}
+}
+
+// [S61/자산] PUT 응답의 position 으로 리포트의 해당 종목 행만 먼저 바꾼다(낙관 패치).
+//   계산식은 엔진 dollar_engine.decompose / decompose_usd 와 같다. 합계(summary)는 만들지 않고 재조회 값을 쓴다.
+//   필요한 값이 없으면 그 행을 그대로 둔다(추정 금지). 화면에서 수정 가능한 종목은 매수 기록이 1건뿐이다.
+function patchPosition(report, pos) {
+  if (!report?.positions || !pos) return report;
+  const price = Number(pos.buy_price), qty = Number(pos.quantity);
+  if (!(price > 0) || !(qty > 0)) return report;
+  const isKrw = String(pos.currency || "USD").toUpperCase() === "KRW";
+  const buyFx = isKrw ? 1 : Number(pos.buy_fx_rate);
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const positions = report.positions.map((p) => {
+    if (p.error || String(p.ticker).toUpperCase() !== String(pos.ticker).toUpperCase()) return p;
+    const cur = Number(p.cur_price);
+    if (!(cur > 0)) return p;
+    if (!(buyFx > 0)) { // 취득환율 미입력 — 달러 기준만
+      const cost = price * qty, pnl = cur * qty - cost;
+      return { ...p, qty, avg_price: price, usd_cost: r2(cost), usd_value: r2(cur * qty), usd_pnl: r2(pnl), usd_pnl_pct: r2(100 * pnl / cost) };
+    }
+    const curFx = isKrw ? 1 : Number(p.cur_fx ?? report.as_of?.fx);
+    if (!(curFx > 0)) return p;
+    const cost = price * qty * buyFx, value = cur * curFx * qty;
+    const self = (cur - price) * qty * buyFx, fxPure = price * qty * (curFx - buyFx), cross = (cur - price) * qty * (curFx - buyFx);
+    const share = (x) => r2(100 * x / cost);
+    return { ...p, mode: "full", qty, avg_price: price, avg_fx: r2(buyFx), cur_fx: curFx,
+      krw_cost: Math.round(cost), value_krw: Math.round(value), etf_self_krw: Math.round(self), fx_pure_krw: Math.round(fxPure),
+      cross_krw: Math.round(cross), total_pnl_krw: Math.round(value - cost),
+      etf_self_pct: share(self), fx_pure_pct: share(fxPure), cross_pct: share(cross), total_pnl_pct: share(value - cost) };
+  });
+  return { ...report, positions };
+}
+
+// [S61/자산] 재조회한 리포트가 방금 저장한 값을 담고 있는지 — 옛 응답이면 '확인됨'으로 표시하지 않는다.
+function reportHasPosition(report, pos) {
+  const p = (report?.positions || []).find((x) => String(x.ticker).toUpperCase() === String(pos?.ticker).toUpperCase());
+  if (!p || p.error) return false;
+  if (p.mode === "full") {
+    const fx = String(pos.currency || "USD").toUpperCase() === "KRW" ? 1 : Number(pos.buy_fx_rate);
+    return Math.abs(Number(p.krw_cost) - Number(pos.buy_price) * Number(pos.quantity) * fx) <= 1;
+  }
+  return Math.abs(Number(p.avg_price) - Number(pos.buy_price)) < 0.0001;
+}
+
 function recommendAccounts(taxType, market) {
   const gen = acctRule("일반"), isa = acctRule("ISA"), pen = acctRule("연금");
   const genOverseasPct = pctFmt(gen.overseas_capital_gains_rate);
@@ -158,6 +215,12 @@ export default function EtfDashboard() {
   const [fxBusy, setFxBusy] = useState(false);                // 취득일 환율 조회 중
   // [B1 12-04] 서버 포지션(엔진 user_positions) 수정 시트 — 단가·취득환율·취득일 '값 대체'. 수량은 바꾸지 않는다.
   const [posEdit, setPosEdit] = useState(null); // { ticker, id, qty, vals:{buy_price,buy_fx_rate,buy_date}, msg, busy }
+  const [posSaved, setPosSaved] = useState(null); // [S61/자산] 저장 결과 알림 { text, warn }
+  useEffect(() => {
+    if (!posSaved) return;
+    const id = setTimeout(() => setPosSaved(null), posSaved.warn ? 12000 : 6000);
+    return () => clearTimeout(id);
+  }, [posSaved]);
   // [2026-08-23] 증권사 계좌내역(.xls=HTML) 파일로 일괄 입력 — 미래에셋 등 "계좌별잔고" 내보내기 형식.
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkRows, setBulkRows] = useState([]); // [{id,name,ticker,account,shares,avgPrice,ccy,market,skip}]
@@ -334,16 +397,27 @@ export default function EtfDashboard() {
   }, []);
 
   // [실시간] 수동 새로고침 — 리포트·환율·시세 즉시 재조회
-  const refreshAll = useCallback(() => {
+  //   [S61/자산] saved(방금 저장한 position)를 주면 캐시를 거치지 않고 다시 받아, 그 값이 담긴 응답일 때만 반영한다.
+  //   반환: 반영했으면 true, 실패·옛 응답이면 false. (버튼 onClick 은 이벤트를 넘기므로 saved 가 없다)
+  const refreshAll = useCallback((opts) => {
+    const saved = opts?.saved || null;
     setRefreshing(true);
     const tr = getTrader();
-    const g = (fn) => cachedJson(`/api/pwa/etf/${fn}?trader=${tr}`);
-    Promise.all([g("report"), g("tax"), g("overlap"), g("rebalance")])
-      .then(([r, t, o, rb]) => { if (!(r.error || t.error)) { setReport(r); setTax(t); setOverlap(o); setRebal(rb); } })
-      .catch(() => {});
+    const g = (fn) => {
+      const url = `/api/pwa/etf/${fn}?trader=${tr}`;
+      return saved ? fetch(url, { cache: "no-store" }).then((x) => x.json()) : cachedJson(url);
+    };
+    const done = Promise.all([g("report"), g("tax"), g("overlap"), g("rebalance")])
+      .then(([r, t, o, rb]) => {
+        if (r.error || t.error || (saved && !reportHasPosition(r, saved))) return false;
+        setReport(r); setTax(t); setOverlap(o); setRebal(rb);
+        return true;
+      })
+      .catch(() => false);
     fetch("/api/fx/usdkrw").then((r) => r.json()).then((d) => { if (d?.ok) setLiveFx(d); }).catch(() => {});
     refreshQuotes([...positions, ...holdings]);
     setTimeout(() => setRefreshing(false), 700);
+    return done;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [positions, holdings, refreshQuotes]);
 
@@ -385,8 +459,21 @@ export default function EtfDashboard() {
       if (!resp.ok || !d?.ok) throw new Error(d?.error || `HTTP ${resp.status}`);
       const q = d.position?.quantity;
       setPosEdit(null);
+      // [S61/자산] ① 응답 값으로 그 종목 행을 즉시 바꾸고 ② 캐시를 비운 뒤 ③ 서버에서 다시 받아 확정한다.
+      const pos = d.position;
+      setReport((r) => patchPosition(r, pos));
+      const costFx = String(pos?.currency || "USD").toUpperCase() === "KRW" ? 1 : Number(pos?.buy_fx_rate);
+      const cost = Number(pos?.buy_price) * Number(q);
+      const label = !(cost > 0) ? posEdit.ticker
+        : costFx > 0 ? `${posEdit.ticker} 취득원화 ${won(cost * costFx)}`
+        : `${posEdit.ticker} 취득 $${cost.toLocaleString(undefined, { maximumFractionDigits: 2 })} (취득환율 미입력)`;
+      setPosSaved({ text: `${label} · 저장됨, 합계 확인 중…` });
       clearQuoteCache();
-      refreshAll();
+      dropEtfApiCache().then(() => refreshAll({ saved: pos })).then((ok) => {
+        const hm = new Date().toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
+        setPosSaved(ok ? { text: `${label} · ${hm} 기준` }
+          : { text: `${label} · 저장은 됐지만 합계를 다시 받지 못했습니다. 잠시 뒤 새로고침해 확인하세요.`, warn: true });
+      });
       if (q != null && posEdit.qty != null && Number(q) !== Number(posEdit.qty)) setErr(`${posEdit.ticker} 수량이 ${posEdit.qty}→${q} 로 바뀌었습니다 — 확인 필요`);
     } catch (e) {
       setPosEdit((x) => ({ ...x, busy: false, msg: `저장 실패: ${e.message}` }));
@@ -1134,6 +1221,7 @@ export default function EtfDashboard() {
 
       {/* [§3-2 원칙1] 포트폴리오 합계는 홈·AI자산 2곳에만. ETF 페이지는 ETF 슬라이스만 표시(피드백14) */}
       {err && <div className="err">데이터 로드 오류: {err}</div>}
+      {posSaved && <div className={`pos-saved ${posSaved.warn ? "warn" : ""}`} role="status" data-testid="pos-saved">{posSaved.text}</div>}
 
       {/* 2) Portfolio Score — 블랙박스 금지, 구성요소 공개 */}
       {etfTab === "hold" && s && tax && overlap && (
@@ -1861,6 +1949,8 @@ export default function EtfDashboard() {
         .pos-edit { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; margin-top: 6px; }
         .pos-edit label { display: flex; flex-direction: column; font-size: var(--fs-1); color: var(--color-ink-2); gap: 2px; }
         .pos-edit input { width: 120px; max-width: 100%; }
+        .pos-saved { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 160; box-sizing: border-box; width: max-content; max-width: calc(100% - 32px); padding: 10px 14px; border-radius: var(--radius-sm); background: var(--color-ink); color: var(--color-surface); font-size: var(--fs-3); }
+        .pos-saved.warn { background: var(--color-danger-soft); color: var(--color-danger); }
         .pos-edit-sub { width: 100%; font-size: var(--fs-1); color: var(--color-ink-3); }
         .eqty { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
         .eqty-lbl { font-size: var(--fs-1); color: var(--color-ink-3); font-weight: 700; }

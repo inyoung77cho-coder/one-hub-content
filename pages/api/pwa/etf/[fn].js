@@ -10,6 +10,8 @@ const ETF_API = process.env.ETF_API_URL || "http://54.180.54.132:5003";
 const ENDPOINTS = { report: "report", tax: "tax", overlap: "overlap", positions: "positions", rebalance: "rebalance", status: "status", movers: "movers" };
 
 export default async function handler(req, res) {
+  // [S61/자산] 저장 직후 재조회에 HTTP 캐시가 끼지 않게 GET·PUT·오류 응답 모두 저장 금지.
+  res.setHeader("Cache-Control", "no-store");
   const fn = ENDPOINTS[req.query.fn];
   if (!fn) return res.status(404).json({ error: "unknown endpoint" });
   const trader = requireTenant(req, res); // [S47 후속] x-oh-tenant 만 신뢰(쿼리·A 기본값 금지)
